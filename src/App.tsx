@@ -61,7 +61,8 @@ function permDetail(p: Pending): string {
   return typeof v === "string" ? v : JSON.stringify(i).slice(0, 240);
 }
 
-function Ring({ label, w, weekly }: { label: string; w?: UsageWindow; weekly: boolean }) {
+/** `seen`: usage has arrived before, so a missing window means it ended, not that nothing came. */
+function Ring({ label, w, weekly, seen }: { label: string; w?: UsageWindow; weekly: boolean; seen: boolean }) {
   const C = 238.76;
   const known = typeof w?.used_percentage === "number" && (w.resets_at ?? Infinity) * 1000 > Date.now();
   const used = known ? Math.round(w!.used_percentage!) : 0;
@@ -77,8 +78,8 @@ function Ring({ label, w, weekly }: { label: string; w?: UsageWindow; weekly: bo
         <div className="ring-text"><b>{known ? `${used}%` : "–"}</b><span>used</span></div>
       </div>
       <div className="usage-foot">
-        <div>{known ? `${100 - used}% left` : "no data yet"}</div>
-        <small>{known ? resetText(w, weekly) : "after a terminal chat replies"}</small>
+        <div>{known ? `${100 - used}% left` : seen ? "window reset" : "no data yet"}</div>
+        <small>{known ? resetText(w, weekly) : seen ? "new % after a terminal chat replies" : "after a terminal chat replies"}</small>
       </div>
     </div>
   );
@@ -262,9 +263,9 @@ export default function App() {
 
         {tab === "usage" && (
           <div className="usage">
-            <Ring label="5-hour" w={usage.five_hour} weekly={false} />
-            <Ring label="Weekly" w={usage.seven_day} weekly />
-            {usage_at > 0 && <small className="usage-at">updated {ago(usage_at) === "now" ? "just now" : `${ago(usage_at)} ago`} · from your last terminal chat reply</small>}
+            <Ring label="5-hour" w={usage.five_hour} weekly={false} seen={usage_at > 0} />
+            <Ring label="Weekly" w={usage.seven_day} weekly seen={usage_at > 0} />
+            {usage_at > 0 && <small className="usage-at">updated {ago(usage_at) === "now" ? "just now" : `${ago(usage_at)} ago`} · from a terminal chat (the desktop app doesn't share usage)</small>}
           </div>
         )}
       </div>
