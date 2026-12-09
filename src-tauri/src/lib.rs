@@ -333,10 +333,16 @@ pub fn run() {
             }
 
             let show = MenuItem::with_id(app, "show", "Show widget", true, None::<&str>)?;
+            let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect from Claude Code", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &disconnect, &quit])?;
             let mut tray = TrayIconBuilder::new().menu(&menu).on_menu_event(|app, e| match e.id.as_ref() {
                 "show" => expand(app.clone()),
+                "disconnect" => {
+                    if let Err(err) = hooks::uninstall_hooks() {
+                        eprintln!("claude-code-island: disconnect failed: {}", err);
+                    }
+                }
                 "quit" => app.exit(0),
                 _ => {}
             });
