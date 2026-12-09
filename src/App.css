@@ -105,3 +105,31 @@ button { font-family: inherit; cursor: pointer; }
 @keyframes liquid { 28% { transform: scale(1.42,.8); } 55% { transform: scale(.93,1.07); } 78% { transform: scale(1.03,.98); } }
 @keyframes ripple { from { transform: scale(0); opacity: .45; } to { transform: scale(2.6); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .liq, .liq .ripple, .wave.run { animation: none; } .blob, .fill { transition: none; } }
+
+/* Account switcher in the header. */
+.widget { position: relative; }
+.widget.menu-open { min-height: 400px; }
+.acct { min-width: 0; }
+.acct-trigger { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; margin-left: -8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 14px; min-width: 0; }
+.acct-trigger:hover, .acct-trigger.open { background: #23252b; }
+.acct-trigger b { white-space: nowrap; }
+.acct-name { font-size: 12px; font-weight: 500; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 110px; }
+.chev { flex: none; color: var(--muted); transition: transform .2s ease; }
+.acct-trigger.open .chev { transform: rotate(180deg); }
+.acct-menu { position: absolute; top: 50px; left: 10px; width: 320px; z-index: 5; box-sizing: border-box; background: var(--card); border: 1px solid rgba(255,255,255,.1); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,.55); padding: 6px; max-height: 340px; overflow-y: auto; }
+.acct-head { padding: 6px 8px 4px; font-size: 10.5px; }
+.acct-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; font-size: 13px; font-weight: 600; }
+.acct-row:hover, .acct-row.on { background: rgba(255,255,255,.06); }
+.acct-avatar { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); color: #1a1205; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; flex: none; }
+.acct-avatar.plus { background: transparent; border: 1px dashed rgba(255,255,255,.25); box-sizing: border-box; color: #dfe3ea; }
+.acct-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.acct-text b, .acct-text small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acct-text small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.acct-sep { height: 1px; margin: 6px 4px; background: rgba(255,255,255,.08); }
+.add-form { padding: 6px 8px 8px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--muted); }
+.add-form label { line-height: 16px; }
+.add-form code { font-family: ui-monospace, Menlo, monospace; color: #dfe3ea; }
+.add-form .own { margin-top: 0; }
+.add-form .code { margin-top: 0; }
+.add-line { display: flex; align-items: center; gap: 8px; }
+.add-err { color: #ff8a80; }

@@ -3,12 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type Status = "working" | "waiting" | "idle";
-export interface Session { id: string; title: string; project: string; status: Status; detail: string; last: number; desktop: string | null }
+export interface Session { id: string; title: string; project: string; status: Status; detail: string; last: number; desktop: string | null; account: string }
 export interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 export interface Pending { id: number; session_id: string; chat: string; kind: "permission" | "question"; tool: string; input: Record<string, unknown>; created: number }
 /** resets_at: an ISO time from the usage endpoint. */
 export interface UsageWindow { used_percentage?: number; resets_at?: string }
-export interface Snapshot { sessions: Session[]; pending: Pending[]; usage: { five_hour?: UsageWindow | null; seven_day?: UsageWindow | null }; usage_at: number; usage_error: string }
+/** A Claude account. signed_in: logged in to Claude Code here (else only seen in the Claude app, no usage). */
+export interface Account {
+  id: string; name: string; email: string; signed_in: boolean;
+  usage: { five_hour?: UsageWindow | null; seven_day?: UsageWindow | null } | null; usage_at: number; usage_error: string;
+}
+export interface Snapshot { sessions: Session[]; pending: Pending[]; accounts: Account[] }
 
 /**
  * This window's mirror of the one store in the Rust process. The Rust side pushes every change
@@ -22,6 +27,8 @@ interface Island extends Snapshot {
   answer: (id: number, decision: "allow" | "deny" | "terminal", answers?: Record<string, string>) => void;
   connect: () => void;
   openChat: (id: string) => void;
+  /** Makes a folder for another login; resolves to the command that logs in there. */
+  addAccount: (name: string) => Promise<string>;
   minimize: () => void;
   expand: () => void;
 }
@@ -29,9 +36,7 @@ interface Island extends Snapshot {
 export const useIsland = create<Island>()((set) => ({
   sessions: [],
   pending: [],
-  usage: {},
-  usage_at: 0,
-  usage_error: "",
+  accounts: [],
   connected: true,
   note: "",
   now: Date.now(),
@@ -40,6 +45,7 @@ export const useIsland = create<Island>()((set) => ({
     invoke("connect").then(() => set({ note: "" })).catch((e) => set({ note: String(e) }));
   },
   openChat: (id) => { invoke("open_chat", { id }).catch(() => {}); },
+  addAccount: (name) => invoke<string>("add_account", { name }),
   minimize: () => { invoke("minimize").catch(() => {}); },
   expand: () => { invoke("expand").catch(() => {}); },
 }));

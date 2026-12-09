@@ -1,6 +1,6 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import { useIsland, type Pending, type Question, type Session, type UsageWindow } from "./store";
+import { useIsland, type Account, type Pending, type Question, type Session, type UsageWindow } from "./store";
 import "./App.css";
 
 type Tab = "overview" | "perms" | "chats" | "usage";
@@ -150,6 +150,104 @@ function PermissionCard({ p }: { p: Pending }) {
   );
 }
 
+/** "+ Add account": name a folder for another login, then run the command it gives and /login. */
+function AddAccount() {
+  const addAccount = useIsland((s) => s.addAccount);
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [cmd, setCmd] = useState("");
+  const [err, setErr] = useState("");
+  const [copied, setCopied] = useState(false);
+  const create = () => addAccount(name).then((c) => { setCmd(c); setErr(""); }).catch((e) => setErr(String(e)));
+  const copy = () => navigator.clipboard.writeText(cmd).then(() => setCopied(true)).catch(() => {});
+  if (!open) {
+    return (
+      <button role="menuitem" className="acct-row add" onClick={() => setOpen(true)}>
+        <span className="acct-avatar plus" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+        </span>
+        Add account
+      </button>
+    );
+  }
+  return (
+    <div className="add-form">
+      {!cmd ? (
+        <>
+          <label htmlFor="acct-name">Name for the new login</label>
+          <div className="add-line">
+            <input id="acct-name" className="own" autoFocus placeholder="personal" value={name}
+              onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) create(); }} />
+            <button className="btn primary" disabled={!name.trim()} onClick={create}>Create</button>
+          </div>
+          {err && <small className="add-err">{err}</small>}
+        </>
+      ) : (
+        <>
+          <label>Run this in a terminal, then type <code>/login</code> and sign in with the other account:</label>
+          <div className="code">{cmd}</div>
+          <div className="add-line">
+            <button className="btn primary" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+            <small>It shows up here within a minute.</small>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Header: the current account, and a menu to switch, with what waits on you in each. */
+function AccountMenu({ current, accounts, waitingFor, pick, open, setOpen }: {
+  current?: Account; accounts: Account[]; waitingFor: (id: string) => number; pick: (id: string) => void;
+  open: boolean; setOpen: (open: boolean) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const others = current ? accounts.filter((a) => a.id !== current.id).reduce((n, a) => n + waitingFor(a.id), 0) : 0;
+  const sorted = [...accounts].sort((a, b) => waitingFor(b.id) - waitingFor(a.id));
+  return (
+    <div className="acct" ref={box}>
+      <button className={open ? "acct-trigger open" : "acct-trigger"} aria-haspopup="menu" aria-expanded={open}
+        aria-label="Switch Claude account" onClick={() => setOpen(!open)}>
+        <span className="logo" /><b>Claude Code</b>
+        {current && <span className="acct-name">{current.name}</span>}
+        <svg className="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        {others > 0 && <span className="count hot" title="Waiting in your other accounts">{others}</span>}
+      </button>
+      {open && (
+        <div className="acct-menu" role="menu" aria-label="Claude accounts">
+          <div className="eyebrow acct-head">Accounts</div>
+          {sorted.map((a) => {
+            const waiting = waitingFor(a.id);
+            const on = a.id === current?.id;
+            return (
+              <button key={a.id} role="menuitemradio" aria-checked={on} className={on ? "acct-row on" : "acct-row"}
+                onClick={() => { pick(a.id); setOpen(false); }}>
+                <span className="acct-avatar" aria-hidden="true">{a.name.slice(0, 1).toUpperCase()}</span>
+                <span className="acct-text">
+                  <b>Claude Code - {a.name}</b>
+                  <small>{a.email || "Claude app only: not logged in to Claude Code here"}</small>
+                </span>
+                {waiting > 0 && <span className="count hot" title="Waiting on you in this account">{waiting}</span>}
+                {on && <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7.5 5.5 10 11 4.5" fill="none" stroke="var(--accent)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+              </button>
+            );
+          })}
+          <div className="acct-sep" />
+          <AddAccount />
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Badge() {
   const pending = useIsland((s) => s.pending.length);
   const expand = useIsland((s) => s.expand);
@@ -161,13 +259,25 @@ export function Badge() {
 }
 
 export default function App() {
-  const { sessions: all, pending: allPending, usage, usage_at, usage_error, connected, note, connect, openChat, minimize } = useIsland();
+  const { sessions: everyChat, pending: allPending, accounts, connected, note, connect, openChat, minimize } = useIsland();
   const [tab, setTab] = useState<Tab>("overview");
   const [src, setSrc] = useState<Source>("app");
+  const [acctId, setAcctId] = useState<string | null>(null);
+  // The card grows while the menu is open, so the menu fits in the window.
+  const [menuOpen, setMenuOpen] = useState(false);
+  // The picked account, else the default login (Rust lists it first).
+  const current = accounts.find((a) => a.id === acctId) ?? accounts[0];
+  const accountOfChat = (id: string) => everyChat.find((c) => c.id === id)?.account ?? "";
+  const waitingFor = (id: string) => allPending.filter((p) => accountOfChat(p.session_id) === id).length;
+  const all = current ? everyChat.filter((s) => s.account === current.id) : everyChat;
+  const usage = current?.usage ?? {};
+  const usage_at = current?.usage_at ?? 0;
+  const usage_error = current?.usage_error ?? "";
   // Animations run only after a click, not on the first paint.
   const [moved, setMoved] = useState({ tab: false, src: false });
   const pendingIn = (x: Source) => allPending.filter((p) => {
-    const s = all.find((c) => c.id === p.session_id);
+    const s = everyChat.find((c) => c.id === p.session_id);
+    if (current && (s?.account ?? "") !== current.id) return false;
     return (s ? sourceOf(s) : "terminal") === x;
   });
   const sessions = all.filter((s) => sourceOf(s) === src);
@@ -243,10 +353,11 @@ export default function App() {
         );
       })}
     </div>
-    <div className="widget">
+    <div className={menuOpen ? "widget menu-open" : "widget"}>
       <div className="head" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>
-          <span className="logo" /><b>Claude Code</b><span className="muted">{sessions.filter((s) => s.status !== "idle").length} active</span>
+          <AccountMenu current={current} accounts={accounts} waitingFor={waitingFor} pick={setAcctId} open={menuOpen} setOpen={setMenuOpen} />
+          <span className="muted">{sessions.filter((s) => s.status !== "idle").length} active</span>
         </div>
         <button className="icon-btn" aria-label="Minimize to notch" onClick={minimize}>
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
@@ -316,7 +427,11 @@ export default function App() {
           </div>
         )}
 
-        {tab === "usage" && (
+        {tab === "usage" && current && !current.signed_in && (
+          <div className="empty">This account is only signed in to the Claude app. Add it with "Add account" in the menu above to see its usage.</div>
+        )}
+
+        {tab === "usage" && (!current || current.signed_in) && (
           <div className="usage">
             <Ring label="5-hour" w={usage.five_hour} weekly={false} seen={usage_at > 0} />
             <Ring label="Weekly" w={usage.seven_day} weekly seen={usage_at > 0} />

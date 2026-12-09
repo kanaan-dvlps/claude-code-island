@@ -1,3 +1,4 @@
+mod accounts;
 mod hooks;
 mod usage;
 
@@ -29,6 +30,8 @@ struct Session {
     last: u64,
     /// The Claude desktop app's own id for this chat (`local_…`), when the chat runs there.
     desktop: Option<String>,
+    /// The Claude account the chat runs under (account id).
+    account: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -47,10 +50,10 @@ struct Inner {
     sessions: HashMap<String, Session>,
     pending: Vec<Pending>,
     waiters: HashMap<u64, mpsc::Sender<Value>>,
-    usage: Value,
-    /// When usage was last read (ms), and why the last read failed, if it did.
-    usage_at: u64,
-    usage_error: String,
+    /// Claude Code logins on this machine, the default one first.
+    accounts: Vec<accounts::Account>,
+    /// Plan usage per account id.
+    usage: HashMap<String, Usage>,
     next_id: u64,
     /// Sessions already told to ask through AskUserQuestion (see BRIEF).
     briefed: std::collections::HashSet<String>,
@@ -76,13 +79,29 @@ fn brief(inner: &mut Inner, body: &Value) -> Option<Value> {
 
 type Shared = Arc<Mutex<Inner>>;
 
+/// One account's last usage read: the numbers, when (ms), and why the last read failed, if it did.
+#[derive(Clone, Serialize, Default)]
+struct Usage {
+    usage: Value,
+    usage_at: u64,
+    usage_error: String,
+}
+
+#[derive(Clone, Serialize)]
+struct AccountView {
+    #[serde(flatten)]
+    account: accounts::Account,
+    /// Logged in to Claude Code (so usage can be read). False for an account only seen in the Claude app.
+    signed_in: bool,
+    #[serde(flatten)]
+    usage: Usage,
+}
+
 #[derive(Clone, Serialize)]
 struct Snapshot {
     sessions: Vec<Session>,
     pending: Vec<Pending>,
-    usage: Value,
-    usage_at: u64,
-    usage_error: String,
+    accounts: Vec<AccountView>,
 }
 
 fn now_ms() -> u64 {
@@ -97,7 +116,38 @@ fn snapshot(inner: &Inner) -> Snapshot {
     let cutoff = now_ms().saturating_sub(INACTIVE_MS);
     let mut sessions: Vec<Session> = inner.sessions.values().filter(|s| s.last >= cutoff).cloned().collect();
     sessions.sort_by(|a, b| b.last.cmp(&a.last));
-    Snapshot { sessions, pending: inner.pending.clone(), usage: inner.usage.clone(), usage_at: inner.usage_at, usage_error: inner.usage_error.clone() }
+    let mut accounts: Vec<AccountView> = inner
+        .accounts
+        .iter()
+        .map(|a| AccountView { account: a.clone(), signed_in: true, usage: inner.usage.get(&a.id).cloned().unwrap_or_default() })
+        .collect();
+    // Chats of a Claude app account with no Claude Code login here still get an entry to pick.
+    for s in &sessions {
+        if !s.account.is_empty() && !accounts.iter().any(|a| a.account.id == s.account) {
+            accounts.push(AccountView {
+                account: accounts::Account { id: s.account.clone(), name: "Claude app account".into(), email: String::new(), dir: None },
+                signed_in: false,
+                usage: Usage::default(),
+            });
+        }
+    }
+    Snapshot { sessions, pending: inner.pending.clone(), accounts }
+}
+
+/// The account a chat runs under, from the config folder its transcript lives in
+/// (`<folder>/projects/<project>/<id>.jsonl`); the default login otherwise.
+fn account_of(accounts: &[accounts::Account], transcript: &str) -> String {
+    let path = std::path::Path::new(transcript);
+    let in_projects = path.ancestors().nth(2).and_then(|p| p.file_name()).map_or(false, |n| n == "projects");
+    if let Some(dir) = path.ancestors().nth(3).filter(|_| in_projects) {
+        if let Some(a) = accounts.iter().find(|a| a.dir.as_deref() == Some(dir)) {
+            return a.id.clone();
+        }
+        if let Some(id) = accounts::id_in(dir) {
+            return id;
+        }
+    }
+    accounts.first().map_or(String::new(), |a| a.id.clone())
 }
 
 fn emit(app: &AppHandle, shared: &Shared) {
@@ -115,18 +165,21 @@ struct DesktopChat {
     local: String,
     title: String,
     archived: bool,
+    /// The app keeps each account's chats under a folder named by the account id.
+    account: String,
 }
 
 /// Reads the Claude desktop app's session store, keyed by Claude Code session id. With `only`,
 /// files that don't mention that id are skipped unparsed. Not a documented format: no match
 /// just means "not a desktop chat".
 fn desktop_chats(only: Option<&str>) -> HashMap<String, DesktopChat> {
-    fn walk(dir: &std::path::Path, only: Option<&str>, depth: u8, out: &mut HashMap<String, DesktopChat>) {
+    fn walk(dir: &std::path::Path, account: &str, only: Option<&str>, depth: u8, out: &mut HashMap<String, DesktopChat>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.is_dir() {
                 if depth < 3 {
-                    walk(&path, only, depth + 1, out);
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    walk(&path, if depth == 0 { &name } else { account }, only, depth + 1, out);
                 }
                 continue;
             }
@@ -143,12 +196,13 @@ fn desktop_chats(only: Option<&str>) -> HashMap<String, DesktopChat> {
                 local: str_of(&v, "sessionId").to_string(),
                 title: str_of(&v, "title").to_string(),
                 archived: v["isArchived"].as_bool().unwrap_or(false),
+                account: account.to_string(),
             });
         }
     }
     let mut out = HashMap::new();
     if let Some(dir) = dirs::config_dir() {
-        walk(&dir.join("Claude").join("claude-code-sessions"), only, 0, &mut out);
+        walk(&dir.join("Claude").join("claude-code-sessions"), "", only, 0, &mut out);
     }
     out
 }
@@ -186,12 +240,17 @@ fn transcript_cwd(path: &std::path::Path) -> String {
 /// At start the widget knows nothing, and Claude Code does not replay events. So the chat list is
 /// rebuilt from Claude Code's own transcripts: any chat written to in the last 24 hours, minus
 /// chats archived in the desktop app. Their status stays unknown ("idle") until their next event.
-fn recent_chats() -> Vec<Session> {
-    let Some(root) = dirs::home_dir().map(|h| h.join(".claude").join("projects")) else { return vec![] };
+fn recent_chats(accounts: &[accounts::Account]) -> Vec<Session> {
+    let mut roots: Vec<(String, std::path::PathBuf)> =
+        accounts.iter().filter_map(|a| a.dir.clone().map(|d| (a.id.clone(), d))).collect();
+    if roots.is_empty() {
+        roots.extend(accounts::default_dir().map(|d| (String::new(), d)));
+    }
     let cutoff = now_ms().saturating_sub(INACTIVE_MS);
     let desktop = desktop_chats(None);
     let mut out = Vec::new();
-    for project in std::fs::read_dir(root).into_iter().flatten().flatten() {
+    for (account, root) in roots {
+    for project in std::fs::read_dir(root.join("projects")).into_iter().flatten().flatten() {
         for file in std::fs::read_dir(project.path()).into_iter().flatten().flatten() {
             let path = file.path();
             if path.extension().map_or(true, |e| e != "jsonl") {
@@ -220,8 +279,11 @@ fn recent_chats() -> Vec<Session> {
                 detail: "no news since the widget started".into(),
                 last,
                 desktop: chat.map(|c| c.local.clone()),
+                // App chats run in ~/.claude whichever account the app is signed in to.
+                account: chat.map(|c| c.account.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| account.clone()),
             });
         }
+    }
     }
     out
 }
@@ -264,6 +326,7 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
     let cwd = str_of(body, "cwd");
     // First event the widget sees from this chat (it may be mid-turn after a widget restart).
     let first_seen = !inner.sessions.contains_key(&sid);
+    let account = account_of(&inner.accounts, str_of(body, "transcript_path"));
     let s = inner.sessions.entry(sid.clone()).or_insert_with(|| Session {
         id: sid.clone(),
         title: basename(cwd),
@@ -272,7 +335,12 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
         detail: String::new(),
         last: 0,
         desktop: None,
+        account: account.clone(),
     });
+    // Re-read each time: a chat can log in (/login) after it started.
+    if s.desktop.is_none() {
+        s.account = account;
+    }
     let title = str_of(body, "session_title");
     if !title.is_empty() {
         s.title = title.to_string();
@@ -284,6 +352,9 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
     if title.is_empty() && (first_seen || matches!(event, "SessionStart" | "UserPromptSubmit" | "Stop")) {
         if let Some(chat) = desktop_chat(&sid) {
             s.desktop = Some(chat.local);
+            if !chat.account.is_empty() {
+                s.account = chat.account;
+            }
             if !chat.title.is_empty() {
                 s.title = chat.title;
             }
@@ -379,7 +450,11 @@ fn handle(app: &AppHandle, shared: &Shared, path: &str, body: &Value) -> (u16, S
         "/question" => (200, "{}".into()),
         // Older versions fed usage from the statusLine. Its numbers go stale in idle chats, so it
         // no longer writes; it only shows the live numbers, for setups that still call it.
-        "/statusline" => (200, statusline_text(&shared.lock().unwrap().usage)),
+        "/statusline" => {
+            let inner = shared.lock().unwrap();
+            let usage = inner.accounts.first().and_then(|a| inner.usage.get(&a.id)).map(|u| u.usage.clone());
+            (200, statusline_text(&usage.unwrap_or(Value::Null)))
+        }
         _ => (404, String::new()),
     }
 }
@@ -469,9 +544,31 @@ fn tray_label(connected: bool) -> &'static str {
     if connected { "Disconnect from Claude Code" } else { "Connect to Claude Code" }
 }
 
-/// Tells the tray menu and the widget whether the hooks are in ~/.claude/settings.json right now.
+/// Every Claude Code config folder with a login (just ~/.claude when there is none yet).
+fn config_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<_> = accounts::discover().into_iter().filter_map(|a| a.dir).collect();
+    if let Some(d) = accounts::default_dir().filter(|d| !dirs.contains(d)) {
+        dirs.insert(0, d);
+    }
+    dirs
+}
+
+/// Connected = our hooks are in the default folder's settings.json (the others follow it).
+fn is_connected() -> bool {
+    accounts::default_dir().map_or(false, |d| hooks::installed(&d))
+}
+
+fn connect_all() -> Result<(), String> {
+    config_dirs().iter().map(|d| hooks::install(d)).collect()
+}
+
+fn disconnect_all() -> Result<(), String> {
+    config_dirs().iter().map(|d| hooks::uninstall(d)).collect()
+}
+
+/// Tells the tray menu and the widget whether the hooks are installed right now.
 fn sync_connection(app: &AppHandle) -> bool {
-    let connected = hooks::installed();
+    let connected = is_connected();
     if let Some(item) = app.try_state::<MenuItem<tauri::Wry>>() {
         let _ = item.set_text(tray_label(connected));
     }
@@ -489,14 +586,14 @@ fn hooks_installed(app: AppHandle) -> bool {
 
 #[tauri::command]
 fn connect(app: AppHandle) -> Result<(), String> {
-    let result = hooks::install();
+    let result = connect_all();
     sync_connection(&app);
     result
 }
 
 #[tauri::command]
 fn disconnect(app: AppHandle) -> Result<(), String> {
-    let result = hooks::uninstall();
+    let result = disconnect_all();
     sync_connection(&app);
     result
 }
@@ -518,6 +615,17 @@ fn open_chat(shared: State<Shared>, id: String) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let result = std::process::Command::new("xdg-open").arg(&url).spawn();
     result.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Makes a folder for another account's login and returns the command that logs in there. The
+/// widget's hooks go in first, so the chats of that login report from their very first event.
+#[tauri::command]
+fn add_account(name: String) -> Result<String, String> {
+    let dir = accounts::new_dir(&name)?;
+    if is_connected() {
+        hooks::install(&dir)?;
+    }
+    Ok(format!("CLAUDE_CONFIG_DIR=\"{}\" claude", dir.display()))
 }
 
 #[tauri::command]
@@ -594,8 +702,9 @@ fn place_windows(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let sessions = recent_chats().into_iter().map(|s| (s.id.clone(), s)).collect();
-    let shared: Shared = Arc::new(Mutex::new(Inner { sessions, usage: json!({}), ..Default::default() }));
+    let accounts = accounts::discover();
+    let sessions = recent_chats(&accounts).into_iter().map(|s| (s.id.clone(), s)).collect();
+    let shared: Shared = Arc::new(Mutex::new(Inner { sessions, accounts, ..Default::default() }));
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
@@ -609,14 +718,15 @@ pub fn run() {
             hooks_installed,
             connect,
             disconnect,
-            open_chat
+            open_chat,
+            add_account
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            if hooks::outdated() {
-                if let Err(err) = hooks::install() {
+            if accounts::default_dir().map_or(false, |d| hooks::outdated(&d)) {
+                if let Err(err) = connect_all() {
                     eprintln!("claude-code-island: updating hooks failed: {}", err);
                 }
             }
@@ -632,7 +742,7 @@ pub fn run() {
             }
 
             let show = MenuItem::with_id(app, "show", "Show widget", true, None::<&str>)?;
-            let connection = MenuItem::with_id(app, "connection", tray_label(hooks::installed()), true, None::<&str>)?;
+            let connection = MenuItem::with_id(app, "connection", tray_label(is_connected()), true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &connection, &quit])?;
             app.manage(connection);
@@ -643,7 +753,7 @@ pub fn run() {
                 match e.id.as_ref() {
                 "show" => expand(app.clone()),
                 "connection" => {
-                    let result = if hooks::installed() { hooks::uninstall() } else { hooks::install() };
+                    let result = if is_connected() { disconnect_all() } else { connect_all() };
                     if let Err(err) = result {
                         eprintln!("claude-code-island: connect/disconnect failed: {}", err);
                     }
@@ -668,16 +778,32 @@ pub fn run() {
 
             let (handle, usage_shared) = (app.handle().clone(), shared.clone());
             std::thread::spawn(move || loop {
-                let result = usage::fetch();
+                // Pick up logins added since (Add account), and keep their hooks in step.
+                let found = accounts::discover();
+                if is_connected() {
+                    for dir in found.iter().filter_map(|a| a.dir.as_deref()).filter(|d| !hooks::installed(d)) {
+                        if let Err(e) = hooks::install(dir) {
+                            eprintln!("claude-code-island: hooks for {}: {}", dir.display(), e);
+                        }
+                    }
+                }
+                let reads: Vec<(String, Result<Value, String>)> = found
+                    .iter()
+                    .filter_map(|a| a.dir.as_deref().map(|d| (a.id.clone(), usage::fetch(d))))
+                    .collect();
                 {
                     let mut inner = usage_shared.lock().unwrap();
-                    match result {
-                        Ok(u) => {
-                            inner.usage = u;
-                            inner.usage_at = now_ms();
-                            inner.usage_error.clear();
+                    inner.accounts = found;
+                    for (id, result) in reads {
+                        let u = inner.usage.entry(id).or_default();
+                        match result {
+                            Ok(v) => {
+                                u.usage = v;
+                                u.usage_at = now_ms();
+                                u.usage_error.clear();
+                            }
+                            Err(e) => u.usage_error = e,
                         }
-                        Err(e) => inner.usage_error = e,
                     }
                 }
                 emit(&handle, &usage_shared);

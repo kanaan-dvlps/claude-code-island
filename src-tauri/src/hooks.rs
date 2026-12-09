@@ -1,8 +1,9 @@
-//! Adds / removes this app's hooks in ~/.claude/settings.json. Other hooks and settings are kept.
+//! Adds / removes this app's hooks in a Claude Code config folder's settings.json (~/.claude, or
+//! another account's folder). Other hooks and settings are kept.
 
 use crate::PORT;
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// (event, matcher, endpoint, timeout seconds)
 const HOOKS: &[(&str, &str, &str, u64)] = &[
@@ -26,21 +27,20 @@ fn statusline_command() -> String {
     format!("curl -s --max-time 2 --data-binary @- {}/statusline", base_url())
 }
 
-fn settings_path() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or("no home folder")?;
-    Ok(home.join(".claude").join("settings.json"))
+fn settings_path(dir: &Path) -> PathBuf {
+    dir.join("settings.json")
 }
 
-fn read_settings() -> Result<Value, String> {
-    let path = settings_path()?;
+fn read_settings(dir: &Path) -> Result<Value, String> {
+    let path = settings_path(dir);
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{} is not valid JSON: {}", path.display(), e)),
         Err(_) => Ok(json!({})),
     }
 }
 
-fn write_settings(settings: &Value) -> Result<(), String> {
-    let path = settings_path()?;
+fn write_settings(dir: &Path, settings: &Value) -> Result<(), String> {
+    let path = settings_path(dir);
     if path.exists() {
         let backup = path.with_extension("json.bak-claude-code-island");
         std::fs::copy(&path, backup).map_err(|e| e.to_string())?;
@@ -57,22 +57,22 @@ fn is_ours(entry: &Value) -> bool {
     })
 }
 
-pub fn installed() -> bool {
-    read_settings().map_or(false, |s| {
+pub fn installed(dir: &Path) -> bool {
+    read_settings(dir).map_or(false, |s| {
         s["hooks"].as_object().map_or(false, |events| events.values().flat_map(|v| v.as_array()).flatten().any(is_ours))
     })
 }
 
 /// Connected with an older version's setup (the blocking /question hook, or the statusLine usage
 /// feed)? Reconnecting replaces it.
-pub fn outdated() -> bool {
-    read_settings().map_or(false, |s| {
+pub fn outdated(dir: &Path) -> bool {
+    read_settings(dir).map_or(false, |s| {
         s["hooks"].to_string().contains(&format!("{}/question", base_url())) || s["statusLine"]["command"] == statusline_command()
     })
 }
 
-pub fn install() -> Result<(), String> {
-    let mut settings = read_settings()?;
+pub fn install(dir: &Path) -> Result<(), String> {
+    let mut settings = read_settings(dir)?;
     if !settings.is_object() {
         return Err("settings.json is not a JSON object".into());
     }
@@ -84,7 +84,7 @@ pub fn install() -> Result<(), String> {
         list.push(json!({"matcher": matcher, "hooks": [{"type": "http", "url": url, "timeout": timeout}]}));
         settings["hooks"][*event] = Value::Array(list);
     }
-    write_settings(&settings)
+    write_settings(dir, &settings)
 }
 
 /// Removes this app's hooks, and the statusLine older versions added to feed usage.
@@ -102,10 +102,10 @@ fn strip_ours(settings: &mut Value) {
     }
 }
 
-pub fn uninstall() -> Result<(), String> {
-    let mut settings = read_settings()?;
+pub fn uninstall(dir: &Path) -> Result<(), String> {
+    let mut settings = read_settings(dir)?;
     strip_ours(&mut settings);
-    write_settings(&settings)
+    write_settings(dir, &settings)
 }
 
 #[cfg(test)]
@@ -115,26 +115,25 @@ mod tests {
     #[test]
     fn install_is_idempotent_and_uninstall_keeps_other_hooks() {
         let home = std::env::temp_dir().join(format!("cci-test-{}", std::process::id()));
-        std::fs::create_dir_all(home.join(".claude")).unwrap();
-        // SAFETY: single test touching HOME.
-        unsafe { std::env::set_var("HOME", &home) };
+        let dir = home.join(".claude");
+        std::fs::create_dir_all(&dir).unwrap();
         // Includes an entry from an older version (blocking AskUserQuestion hook) that install must replace.
         let old = json!({"matcher": "AskUserQuestion", "hooks": [{"type": "http", "url": format!("{}/question", base_url())}]});
         let mine = json!({"model": "opus", "hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "say done"}]}], "PreToolUse": [old]}});
         std::fs::write(home.join(".claude/settings.json"), mine.to_string()).unwrap();
 
-        install().unwrap();
-        install().unwrap();
-        let s = read_settings().unwrap();
-        assert!(installed());
+        install(&dir).unwrap();
+        install(&dir).unwrap();
+        let s = read_settings(&dir).unwrap();
+        assert!(installed(&dir));
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
         assert!(!s.to_string().contains("/question"));
         assert!(s.get("statusLine").is_none());
 
-        uninstall().unwrap();
-        let s = read_settings().unwrap();
-        assert!(!installed());
+        uninstall(&dir).unwrap();
+        let s = read_settings(&dir).unwrap();
+        assert!(!installed(&dir));
         let mut expected = mine.clone();
         expected["hooks"].as_object_mut().unwrap().remove("PreToolUse");
         assert_eq!(s, expected);
