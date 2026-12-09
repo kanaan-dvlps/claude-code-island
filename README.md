@@ -11,7 +11,10 @@ Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 | **Overview** | Up to 3 lines in plain words on what all your chats are doing, plus each agent in 2-3 words. "Read aloud" speaks the summary. |
 | **Needs you** | Everything a chat is waiting on you for, stacked, with the chat title: tool permissions (Allow / Deny / In terminal) and questions (click an option or type your own answer). While the widget runs, each chat is told to ask its questions with `AskUserQuestion`, so they land here instead of only in the chat. |
 | **Chats** | Every chat active in the last 24 hours (rebuilt from Claude Code's own transcripts when the app starts), with a live status: working, waiting, idle. Click one to open it in the Claude app; a terminal chat is brought into the app (it asks first). |
+| **Side tabs** | Pick where the chats run: terminal, the Claude app, Claude Code cloud sessions (claude.ai/code), or claude.ai web chats. A number on a side tab counts what waits on you there. |
 | **Usage** | Two rings: 5-hour and weekly limit, % used, % left, reset time. Read every 60 s from the same endpoint Claude Code's `/usage` uses, with your Claude Code login (macOS Keychain, or `~/.claude/.credentials.json`). That endpoint is not a documented API. |
+
+**Accounts.** The header names the current Claude account; its menu lists every account with its email and how many things wait on you in each. Accounts are Claude Code logins: `~/.claude`, plus a `~/.claude-<name>` folder per extra login (**Add account** makes the folder and gives the `CLAUDE_CONFIG_DIR=… claude` command to log in there). Cloud sessions are read with each login. claude.ai web chats need a one-time sign-in in the account's own claude.ai window, kept in its own cookie store; email sign-in works, Google refuses embedded windows.
 
 Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show widget / Connect or Disconnect (always shows what a click will do) / Quit.
 
@@ -30,7 +33,7 @@ Requests that carry a browser `Origin` header are refused, so web pages can't po
 
 - Usage only exists on claude.ai Pro / Max plans. A ring with no window running shows 100% left until your next message starts one.
 - The Overview summary is built from chat statuses on your machine. No AI call, no tokens.
-- The only request that leaves your machine is the usage read, to `api.anthropic.com` with your own Claude Code login. The token is passed to `curl` on stdin, never on a command line.
+- Requests that leave your machine, every 60 s per account: usage and the cloud session list, to `api.anthropic.com` with that account's own Claude Code login (passed to `curl` on stdin, never on a command line); and, for accounts signed in to claude.ai in the widget, the chat list, read by claude.ai's own page inside its window. Both APIs are undocumented and can change.
 
 ## Run it
 
