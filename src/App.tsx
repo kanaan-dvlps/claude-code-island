@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { useIsland, type Pending, type Question, type Session, type UsageWindow } from "./store";
 import "./App.css";
@@ -206,9 +206,18 @@ export default function App() {
   ];
 
   const tabIndex = tabs.findIndex((t) => t.id === tab);
-  const sides: { id: Source; label: string; title: string }[] = [
-    { id: "terminal", label: "</>", title: "Chats in a terminal" },
-    { id: "app", label: "Claude Code", title: "Chats in the Claude app" },
+  const sides: { id: Source; title: string; icon: ReactNode }[] = [
+    { id: "terminal", title: "Terminal chats", icon: (
+      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
+        <path d="M4.5 6.5 6.5 8l-2 1.5M8.5 10h3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    ) },
+    { id: "app", title: "Claude app chats", icon: (
+      <svg width="20" height="13" viewBox="0 0 14 9" aria-hidden="true" shapeRendering="crispEdges">
+        <path fill="currentColor" fillRule="evenodd" d="M2 0h10v3h2v2h-2v2H2V5H0V3h2zM4 2h1v2H4zM9 2h1v2H9zM3 7h1v2H3zM5 7h1v2H5zM8 7h1v2H8zM10 7h1v2h-1z" />
+      </svg>
+    ) },
   ];
 
   return (
@@ -228,7 +237,7 @@ export default function App() {
                 </svg>
               </span>
             </span>
-            <span className="side-label">{d.label}</span>
+            <span className="side-label">{d.icon}</span>
             {waiting > 0 && <span className="side-count">{waiting}</span>}
           </button>
         );

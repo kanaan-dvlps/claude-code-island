@@ -85,12 +85,9 @@ button { font-family: inherit; cursor: pointer; }
 /* Side tabs: pick which chats the card shows. Water fills the picked one. */
 .shell { display: flex; align-items: flex-start; width: 412px; }
 .side { display: flex; flex-direction: column; gap: 6px; width: 32px; padding-top: 58px; flex: none; }
-.side-tab { position: relative; width: 32px; padding: 0; border: 1px solid rgba(255,255,255,.09); border-right: 0; border-radius: 10px 0 0 10px; background: var(--bg); color: var(--muted); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; transition: color .3s ease .2s, border-color .3s ease; }
-.side-tab.terminal { height: 36px; font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; }
-.side-tab.app { height: 112px; }
+.side-tab { position: relative; width: 32px; height: 36px; padding: 0; border: 1px solid rgba(255,255,255,.09); border-right: 0; border-radius: 10px 0 0 10px; background: var(--bg); color: var(--muted); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; transition: color .3s ease .2s, border-color .3s ease; }
 .side-tab.on { color: #1a1205; border-color: var(--accent); }
-.side-label { position: relative; letter-spacing: .02em; }
-.side-tab.app .side-label { writing-mode: vertical-rl; transform: rotate(180deg); }
+.side-label { position: relative; display: flex; }
 .water { position: absolute; inset: 0; border-radius: 9px 0 0 9px; overflow: hidden; pointer-events: none; }
 .fill { position: absolute; inset: 0; background: var(--accent); transform: translateY(110%); transition: transform .65s cubic-bezier(.45,0,.2,1); will-change: transform; }
 .side-tab.on .fill { transform: translateY(0); }
