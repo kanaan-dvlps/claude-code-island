@@ -13,6 +13,9 @@ pub struct Account {
     pub id: String,
     pub name: String,
     pub email: String,
+    /// The account's organization (cloud sessions are listed per organization).
+    #[serde(skip)]
+    pub org: String,
     /// The Claude Code config folder with this login. None: only seen in the Claude app.
     #[serde(skip)]
     pub dir: Option<PathBuf>,
@@ -100,7 +103,13 @@ fn read_account(json: &Path, dir: PathBuf) -> Option<Account> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(json).ok()?).ok()?;
     let a = &v["oauthAccount"];
     let id = a["accountUuid"].as_str().filter(|s| !s.is_empty())?.to_string();
-    Some(Account { id, name: label(a), email: a["emailAddress"].as_str().unwrap_or("").into(), dir: Some(dir) })
+    Some(Account {
+        id,
+        name: label(a),
+        email: a["emailAddress"].as_str().unwrap_or("").into(),
+        org: a["organizationUuid"].as_str().unwrap_or("").into(),
+        dir: Some(dir),
+    })
 }
 
 /// The account logged in to a config folder, read now (for a login newer than the last scan).

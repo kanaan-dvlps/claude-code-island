@@ -4,9 +4,9 @@ import { useIsland, type Account, type Pending, type Question, type Session, typ
 import "./App.css";
 
 type Tab = "overview" | "perms" | "chats" | "usage";
-/** Where a chat runs: the Claude app (it has a desktop link) or a terminal. */
-type Source = "app" | "terminal";
-const sourceOf = (s: Session): Source => (s.desktop ? "app" : "terminal");
+/** Where a chat runs: a terminal, the Claude app (it has a desktop link), Claude Code in the cloud, or claude.ai on the web. */
+type Source = "app" | "terminal" | "cloud" | "web";
+const sourceOf = (s: Session): Source => s.remote || (s.desktop ? "app" : "terminal");
 /** Card width plus the side tabs column. */
 const WIDTH = 412;
 
@@ -259,7 +259,7 @@ export function Badge() {
 }
 
 export default function App() {
-  const { sessions: everyChat, pending: allPending, accounts, connected, note, connect, openChat, minimize } = useIsland();
+  const { sessions: everyChat, pending: allPending, accounts, connected, note, connect, openChat, minimize, webSignin } = useIsland();
   const [tab, setTab] = useState<Tab>("overview");
   const [src, setSrc] = useState<Source>("app");
   const [acctId, setAcctId] = useState<string | null>(null);
@@ -328,6 +328,16 @@ export default function App() {
         <path fill="currentColor" fillRule="evenodd" d="M2 0h10v3h2v2h-2v2H2V5H0V3h2zM4 2h1v2H4zM9 2h1v2H9zM3 7h1v2H3zM5 7h1v2H5zM8 7h1v2H8zM10 7h1v2h-1z" />
       </svg>
     ) },
+    { id: "cloud", title: "Claude Code cloud sessions", icon: (
+      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round">
+        <path d="M4.6 12.5h7.2a2.9 2.9 0 0 0 .4-5.8 4.1 4.1 0 0 0-7.9-.6 3.2 3.2 0 0 0 .3 6.4z" />
+      </svg>
+    ) },
+    { id: "web", title: "claude.ai web chats", icon: (
+      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3">
+        <circle cx="8" cy="8" r="6.2" /><path d="M1.8 8h12.4M8 1.8c1.8 1.9 2.6 4 2.6 6.2S9.8 12.3 8 14.2C6.2 12.3 5.4 10.2 5.4 8S6.2 3.7 8 1.8z" />
+      </svg>
+    ) },
   ];
 
   return (
@@ -385,6 +395,14 @@ export default function App() {
           </div>
         )}
         {note && <div className="note">{note}</div>}
+        {src === "web" && current && current.signed_in && !current.web.signed_in && (
+          <div className="banner">
+            <span>Sign in to claude.ai as {current.name} to see its web chats.</span>
+            <button className="btn primary" onClick={() => webSignin(current.id)}>Sign in</button>
+          </div>
+        )}
+        {src === "web" && current?.web.error && <div className="note">{current.web.error}</div>}
+        {src === "cloud" && current?.cloud_error && <div className="note">{current.cloud_error}</div>}
 
         {tab === "overview" && (
           <div className="stack">
@@ -416,7 +434,7 @@ export default function App() {
           <div className="stack">
             {sessions.map((s) => (
               <div className="chat-row link" key={s.id}
-                title={s.desktop ? "Open in the Claude app" : "Terminal chat: open it in the Claude app"}
+                title={s.remote ? "Open in claude.ai" : s.desktop ? "Open in the Claude app" : "Terminal chat: open it in the Claude app"}
                 onClick={() => openChat(s.id)}>
                 <span className={`dot ${s.status}`} />
                 <div className="chat-main"><b>{s.title}</b><small>{s.project} · {s.detail}</small></div>

@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type Status = "working" | "waiting" | "idle";
-export interface Session { id: string; title: string; project: string; status: Status; detail: string; last: number; desktop: string | null; account: string }
+export interface Session { id: string; title: string; project: string; status: Status; detail: string; last: number; desktop: string | null; account: string; remote: "" | "web" | "cloud" }
 export interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 export interface Pending { id: number; session_id: string; chat: string; kind: "permission" | "question"; tool: string; input: Record<string, unknown>; created: number }
 /** resets_at: an ISO time from the usage endpoint. */
@@ -12,6 +12,9 @@ export interface UsageWindow { used_percentage?: number; resets_at?: string }
 export interface Account {
   id: string; name: string; email: string; signed_in: boolean;
   usage: { five_hour?: UsageWindow | null; seven_day?: UsageWindow | null } | null; usage_at: number; usage_error: string;
+  /** The account's claude.ai session in the widget (for web chats). */
+  web: { signed_in: boolean; email: string; error: string; at: number };
+  cloud_error: string;
 }
 export interface Snapshot { sessions: Session[]; pending: Pending[]; accounts: Account[] }
 
@@ -29,6 +32,8 @@ interface Island extends Snapshot {
   openChat: (id: string) => void;
   /** Makes a folder for another login; resolves to the command that logs in there. */
   addAccount: (name: string) => Promise<string>;
+  /** Opens the account's claude.ai window to sign in. */
+  webSignin: (account: string) => void;
   minimize: () => void;
   expand: () => void;
 }
@@ -46,6 +51,7 @@ export const useIsland = create<Island>()((set) => ({
   },
   openChat: (id) => { invoke("open_chat", { id }).catch(() => {}); },
   addAccount: (name) => invoke<string>("add_account", { name }),
+  webSignin: (account) => { invoke("web_signin", { account }).catch(() => {}); },
   minimize: () => { invoke("minimize").catch(() => {}); },
   expand: () => { invoke("expand").catch(() => {}); },
 }));

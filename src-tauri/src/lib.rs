@@ -1,6 +1,7 @@
 mod accounts;
 mod hooks;
 mod usage;
+mod web;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -32,6 +33,9 @@ struct Session {
     desktop: Option<String>,
     /// The Claude account the chat runs under (account id).
     account: String,
+    /// "" for a chat on this machine; "web" for a claude.ai chat (see web.rs); "cloud" for a
+    /// Claude Code cloud session (claude.ai/code).
+    remote: &'static str,
 }
 
 #[derive(Clone, Serialize)]
@@ -54,6 +58,10 @@ struct Inner {
     accounts: Vec<accounts::Account>,
     /// Plan usage per account id.
     usage: HashMap<String, Usage>,
+    /// claude.ai web chats per account id.
+    web: HashMap<String, Web>,
+    /// Claude Code cloud sessions per account id, and why the last read failed.
+    cloud: HashMap<String, (Vec<Session>, String)>,
     next_id: u64,
     /// Sessions already told to ask through AskUserQuestion (see BRIEF).
     briefed: std::collections::HashSet<String>,
@@ -87,6 +95,21 @@ struct Usage {
     usage_error: String,
 }
 
+/// An account's claude.ai session: signed in (and as whom), when its chats were read, why not.
+#[derive(Clone, Serialize, Default)]
+struct WebStatus {
+    signed_in: bool,
+    email: String,
+    error: String,
+    at: u64,
+}
+
+#[derive(Default)]
+struct Web {
+    status: WebStatus,
+    chats: Vec<Session>,
+}
+
 #[derive(Clone, Serialize)]
 struct AccountView {
     #[serde(flatten)]
@@ -95,6 +118,47 @@ struct AccountView {
     signed_in: bool,
     #[serde(flatten)]
     usage: Usage,
+    web: WebStatus,
+    cloud_error: String,
+}
+
+/// Milliseconds since 1970 from an ISO time like 2026-12-09T22:25:43.09Z (UTC only).
+fn iso_ms(s: &str) -> u64 {
+    let n = |r: std::ops::Range<usize>| s.get(r).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+    let (y, m, d) = (n(0..4), n(5..7), n(8..10));
+    if y == 0 {
+        return 0;
+    }
+    // Days from civil (Howard Hinnant).
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    let secs = days * 86400 + n(11..13) * 3600 + n(14..16) * 60 + n(17..19);
+    secs.max(0) as u64 * 1000
+}
+
+/// A cloud session row as a chat: running = working, blocked = needs you, the rest idle.
+fn cloud_chat(r: &Value, account: &str) -> Session {
+    let (status, fallback) = match (str_of(r, "worker_status"), str_of(r, "status_bucket")) {
+        ("running", _) => ("working", "running"),
+        (_, "blocked") => ("waiting", "needs you"),
+        (_, "failed") => ("idle", "failed"),
+        _ => ("idle", "done"),
+    };
+    let at = Some(str_of(r, "last_event_at")).filter(|t| !t.is_empty()).unwrap_or(str_of(r, "updated_at"));
+    Session {
+        id: str_of(r, "id").to_string(),
+        title: Some(str_of(r, "title")).filter(|t| !t.is_empty()).unwrap_or("Cloud session").to_string(),
+        project: "cloud".into(),
+        status: status.into(),
+        detail: Some(str_of(r, "status_line")).filter(|t| !t.is_empty()).unwrap_or(fallback).to_string(),
+        last: iso_ms(at),
+        desktop: None,
+        account: account.to_string(),
+        remote: "cloud",
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -114,20 +178,31 @@ fn basename(path: &str) -> String {
 
 fn snapshot(inner: &Inner) -> Snapshot {
     let cutoff = now_ms().saturating_sub(INACTIVE_MS);
-    let mut sessions: Vec<Session> = inner.sessions.values().filter(|s| s.last >= cutoff).cloned().collect();
+    let web = inner.web.values().flat_map(|w| w.chats.iter());
+    let cloud = inner.cloud.values().flat_map(|(c, _)| c.iter());
+    let mut sessions: Vec<Session> =
+        inner.sessions.values().chain(web).chain(cloud).filter(|s| s.last >= cutoff).cloned().collect();
     sessions.sort_by(|a, b| b.last.cmp(&a.last));
     let mut accounts: Vec<AccountView> = inner
         .accounts
         .iter()
-        .map(|a| AccountView { account: a.clone(), signed_in: true, usage: inner.usage.get(&a.id).cloned().unwrap_or_default() })
+        .map(|a| AccountView {
+            account: a.clone(),
+            signed_in: true,
+            usage: inner.usage.get(&a.id).cloned().unwrap_or_default(),
+            web: inner.web.get(&a.id).map(|w| w.status.clone()).unwrap_or_default(),
+            cloud_error: inner.cloud.get(&a.id).map(|(_, e)| e.clone()).unwrap_or_default(),
+        })
         .collect();
     // Chats of a Claude app account with no Claude Code login here still get an entry to pick.
     for s in &sessions {
         if !s.account.is_empty() && !accounts.iter().any(|a| a.account.id == s.account) {
             accounts.push(AccountView {
-                account: accounts::Account { id: s.account.clone(), name: "Claude app account".into(), email: String::new(), dir: None },
+                account: accounts::Account { id: s.account.clone(), name: "Claude app account".into(), email: String::new(), org: String::new(), dir: None },
                 signed_in: false,
                 usage: Usage::default(),
+                web: WebStatus::default(),
+                cloud_error: String::new(),
             });
         }
     }
@@ -281,6 +356,7 @@ fn recent_chats(accounts: &[accounts::Account]) -> Vec<Session> {
                 desktop: chat.map(|c| c.local.clone()),
                 // App chats run in ~/.claude whichever account the app is signed in to.
                 account: chat.map(|c| c.account.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| account.clone()),
+                remote: "",
             });
         }
     }
@@ -336,6 +412,7 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
         last: 0,
         desktop: None,
         account: account.clone(),
+        remote: "",
     });
     // Re-read each time: a chat can log in (/login) after it started.
     if s.desktop.is_none() {
@@ -601,20 +678,101 @@ fn disconnect(app: AppHandle) -> Result<(), String> {
 /// Opens a chat in the Claude app, through links the app registers: a desktop app chat by its own
 /// id ("continue session"); a terminal chat by its Claude Code id ("resume", which asks you first
 /// and brings the chat into the app).
+/// A web chat opens in its account's own claude.ai window, so it is always the right account.
 #[tauri::command]
-fn open_chat(shared: State<Shared>, id: String) -> Result<(), String> {
-    let desktop = shared.lock().unwrap().sessions.get(&id).ok_or("unknown chat")?.desktop.clone();
+fn open_chat(app: AppHandle, shared: State<Shared>, id: String) -> Result<(), String> {
+    let (desktop, web_account, cloud_account, web_signed_in) = {
+        let inner = shared.lock().unwrap();
+        let web = inner.web.iter().find(|(_, w)| w.chats.iter().any(|c| c.id == id)).map(|(a, _)| a.clone());
+        let cloud = inner.cloud.iter().find(|(_, (c, _))| c.iter().any(|c| c.id == id)).map(|(a, _)| a.clone());
+        let signed = cloud.as_ref().map_or(false, |a| inner.web.get(a).map_or(false, |w| w.status.signed_in));
+        (inner.sessions.get(&id).and_then(|s| s.desktop.clone()), web, cloud, signed)
+    };
+    if let Some(account) = web_account {
+        return open_web(&app, &account, &format!("/chat/{}", id), true).map(|_| ());
+    }
+    if let Some(account) = cloud_account {
+        // claude.ai/code names a cloud session session_… where the API says cse_….
+        let path = format!("/code/{}", id.replacen("cse_", "session_", 1));
+        if web_signed_in {
+            return open_web(&app, &account, &path, true).map(|_| ());
+        }
+        return web::open_external(&format!("https://claude.ai{}", path)).map_err(|e| e.to_string());
+    }
     let url = match desktop {
         Some(local) => format!("claude://code/continue?session={}", local),
         None => format!("claude://resume?session={}", id),
     };
-    #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(&url).spawn();
-    #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
-    #[cfg(target_os = "linux")]
-    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
-    result.map(|_| ()).map_err(|e| e.to_string())
+    web::open_external(&url).map_err(|e| e.to_string())
+}
+
+fn open_web(app: &AppHandle, account: &str, path: &str, show: bool) -> Result<tauri::WebviewWindow, String> {
+    let name = {
+        let shared = app.state::<Shared>();
+        let inner = shared.lock().unwrap();
+        inner.accounts.iter().find(|a| a.id == account).map_or(String::from("account"), |a| a.name.clone())
+    };
+    web::open(app, account, &name, path, show, web_data)
+}
+
+/// The claude.ai window reported in (see web::SCRIPT).
+fn web_data(app: &AppHandle, account: &str, v: Value) {
+    let shared = app.state::<Shared>().inner().clone();
+    let window = app.get_webview_window(&web::label(account));
+    let visible = window.as_ref().map_or(false, |w| w.is_visible().unwrap_or(false));
+    {
+        let mut inner = shared.lock().unwrap();
+        let w = inner.web.entry(account.to_string()).or_default();
+        let was_signed_in = w.status.signed_in;
+        if let Some(err) = v["error"].as_str() {
+            w.status.error = format!("claude.ai: {}", err);
+        } else if v["signed_in"].as_bool() == Some(true) {
+            w.status.signed_in = true;
+            w.status.email = v["account"]["email"].as_str().unwrap_or("").to_string();
+            w.status.error = match v["account"]["uuid"].as_str() {
+                Some(id) if !id.is_empty() && id != account => "claude.ai is signed in to a different account here".into(),
+                _ => String::new(),
+            };
+            w.status.at = now_ms();
+            w.chats = v["chats"].as_array().into_iter().flatten().map(|c| Session {
+                id: str_of(c, "uuid").to_string(),
+                title: Some(str_of(c, "name")).filter(|n| !n.is_empty()).unwrap_or("Untitled").to_string(),
+                project: "claude.ai".into(),
+                status: "idle".into(),
+                detail: Some(str_of(c, "summary")).filter(|s| !s.is_empty()).unwrap_or("web chat").to_string(),
+                last: c["updated"].as_u64().unwrap_or(0),
+                desktop: None,
+                account: account.to_string(),
+                remote: "web",
+            }).collect();
+            // Just signed in: the window's job is done, it keeps the session out of sight.
+            if !was_signed_in && visible {
+                if let Some(win) = &window {
+                    let _ = win.hide();
+                }
+            }
+        } else {
+            w.status = WebStatus::default();
+            w.chats.clear();
+            // Not signed in and nobody is looking: free the window. Sign in opens it again.
+            if !visible {
+                if let Some(win) = window.clone() {
+                    // Not from inside the window's own navigation callback.
+                    std::thread::spawn(move || { let _ = win.destroy(); });
+                }
+            }
+        }
+    }
+    if std::env::var_os("CCI_DEBUG").is_some() {
+        eprintln!("[cci] web {} signed_in={} chats={} error={}", &account[..8.min(account.len())], v["signed_in"], v["chats"].as_array().map_or(0, |a| a.len()), v["error"]);
+    }
+    emit(app, &shared);
+}
+
+/// Opens the account's claude.ai window to sign in (or to look at it again).
+#[tauri::command]
+fn web_signin(app: AppHandle, account: String) -> Result<(), String> {
+    open_web(&app, &account, "/recents", true).map(|_| ())
 }
 
 /// Makes a folder for another account's login and returns the command that logs in there. The
@@ -700,6 +858,15 @@ fn place_windows(app: &AppHandle) {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_iso_times() {
+        assert_eq!(super::iso_ms("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(super::iso_ms("2026-12-09T22:25:43.093627Z"), 1796855143000);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let accounts = accounts::discover();
@@ -719,7 +886,8 @@ pub fn run() {
             connect,
             disconnect,
             open_chat,
-            add_account
+            add_account,
+            web_signin
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -776,6 +944,14 @@ pub fn run() {
             }
             tray.build(app)?;
 
+            // A claude.ai session kept from an earlier run reports in; the others close themselves.
+            let ids: Vec<String> = shared.lock().unwrap().accounts.iter().map(|a| a.id.clone()).collect();
+            for id in ids {
+                if let Err(e) = open_web(app.handle(), &id, "/recents", false) {
+                    eprintln!("claude-code-island: claude.ai window: {}", e);
+                }
+            }
+
             let (handle, usage_shared) = (app.handle().clone(), shared.clone());
             std::thread::spawn(move || loop {
                 // Pick up logins added since (Add account), and keep their hooks in step.
@@ -791,9 +967,21 @@ pub fn run() {
                     .iter()
                     .filter_map(|a| a.dir.as_deref().map(|d| (a.id.clone(), usage::fetch(d))))
                     .collect();
+                let clouds: Vec<(String, Result<Vec<Value>, String>)> = found
+                    .iter()
+                    .filter(|a| !a.org.is_empty())
+                    .filter_map(|a| a.dir.as_deref().map(|d| (a.id.clone(), usage::cloud_sessions(d, &a.org))))
+                    .collect();
                 {
                     let mut inner = usage_shared.lock().unwrap();
                     inner.accounts = found;
+                    for (id, result) in clouds {
+                        let entry = inner.cloud.entry(id.clone()).or_default();
+                        match result {
+                            Ok(rows) => *entry = (rows.iter().map(|r| cloud_chat(r, &id)).collect(), String::new()),
+                            Err(e) => entry.1 = e,
+                        }
+                    }
                     for (id, result) in reads {
                         let u = inner.usage.entry(id).or_default();
                         match result {
@@ -807,6 +995,11 @@ pub fn run() {
                     }
                 }
                 emit(&handle, &usage_shared);
+                for (label, w) in handle.webview_windows() {
+                    if label.starts_with("web-") {
+                        let _ = w.eval(web::SCRIPT);
+                    }
+                }
                 std::thread::sleep(USAGE_EVERY);
             });
             let handle = app.handle().clone();
