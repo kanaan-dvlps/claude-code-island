@@ -105,15 +105,23 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Finds a chat in the Claude desktop app's session store by its Claude Code session id.
-/// Returns the app's id (`local_…`) and title. Not a documented format: no match just means "not a desktop chat".
-fn desktop_chat(cli_id: &str) -> Option<(String, String)> {
-    fn walk(dir: &std::path::Path, cli_id: &str, depth: u8) -> Option<(String, String)> {
-        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+/// A chat as the Claude desktop app knows it: its own id (`local_…`), title, and whether it is archived.
+struct DesktopChat {
+    local: String,
+    title: String,
+    archived: bool,
+}
+
+/// Reads the Claude desktop app's session store, keyed by Claude Code session id. With `only`,
+/// files that don't mention that id are skipped unparsed. Not a documented format: no match
+/// just means "not a desktop chat".
+fn desktop_chats(only: Option<&str>) -> HashMap<String, DesktopChat> {
+    fn walk(dir: &std::path::Path, only: Option<&str>, depth: u8, out: &mut HashMap<String, DesktopChat>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = entry.path();
-            if path.is_dir() && depth < 3 {
-                if let Some(found) = walk(&path, cli_id, depth + 1) {
-                    return Some(found);
+            if path.is_dir() {
+                if depth < 3 {
+                    walk(&path, only, depth + 1, out);
                 }
                 continue;
             }
@@ -122,17 +130,95 @@ fn desktop_chat(cli_id: &str) -> Option<(String, String)> {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if !text.contains(cli_id) {
+            if only.map_or(false, |id| !text.contains(id)) {
                 continue;
             }
-            let v: Value = serde_json::from_str(&text).ok()?;
-            if v["cliSessionId"] == cli_id {
-                return Some((str_of(&v, "sessionId").to_string(), str_of(&v, "title").to_string()));
-            }
+            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+            out.insert(str_of(&v, "cliSessionId").to_string(), DesktopChat {
+                local: str_of(&v, "sessionId").to_string(),
+                title: str_of(&v, "title").to_string(),
+                archived: v["isArchived"].as_bool().unwrap_or(false),
+            });
         }
-        None
     }
-    walk(&dirs::config_dir()?.join("Claude").join("claude-code-sessions"), cli_id, 0)
+    let mut out = HashMap::new();
+    if let Some(dir) = dirs::config_dir() {
+        walk(&dir.join("Claude").join("claude-code-sessions"), only, 0, &mut out);
+    }
+    out
+}
+
+fn desktop_chat(cli_id: &str) -> Option<DesktopChat> {
+    desktop_chats(Some(cli_id)).remove(cli_id)
+}
+
+/// The `cwd` on the last line of a transcript (read from its last 16 KB only).
+fn transcript_cwd(path: &std::path::Path) -> String {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return String::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(16 * 1024)));
+    let mut buf = Vec::new();
+    let _ = f.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf)
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| v.get("cwd").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            // Big last lines can hide it: fall back to the first lines, which carry it too.
+            use std::io::BufRead;
+            let f = std::fs::File::open(path).ok()?;
+            std::io::BufReader::new(f)
+                .lines()
+                .take(200)
+                .filter_map(|l| l.ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()))
+                .find_map(|v| v.get("cwd").and_then(Value::as_str).map(str::to_string))
+        })
+        .unwrap_or_default()
+}
+
+/// At start the widget knows nothing, and Claude Code does not replay events. So the chat list is
+/// rebuilt from Claude Code's own transcripts: any chat written to in the last 24 hours, minus
+/// chats archived in the desktop app. Their status stays unknown ("idle") until their next event.
+fn recent_chats() -> Vec<Session> {
+    let Some(root) = dirs::home_dir().map(|h| h.join(".claude").join("projects")) else { return vec![] };
+    let cutoff = now_ms().saturating_sub(INACTIVE_MS);
+    let desktop = desktop_chats(None);
+    let mut out = Vec::new();
+    for project in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(project.path()).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path.extension().map_or(true, |e| e != "jsonl") {
+                continue;
+            }
+            let last = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            if last < cutoff {
+                continue;
+            }
+            let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let chat = desktop.get(&id);
+            if chat.map_or(false, |c| c.archived) {
+                continue;
+            }
+            let cwd = transcript_cwd(&path);
+            out.push(Session {
+                id,
+                title: chat.map(|c| c.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| basename(&cwd)),
+                project: basename(&cwd),
+                status: "idle".into(),
+                detail: "no news since the widget started".into(),
+                last,
+                desktop: chat.map(|c| c.local.clone()),
+            });
+        }
+    }
+    out
 }
 
 /// Updates the chat's status from one hook event. Returns the chat title.
@@ -191,10 +277,10 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
     }
     // Desktop app chats send no session_title: read the app's own title (it may be set after the first turn).
     if title.is_empty() && (first_seen || matches!(event, "SessionStart" | "UserPromptSubmit" | "Stop")) {
-        if let Some((local, desktop_title)) = desktop_chat(&sid) {
-            s.desktop = Some(local);
-            if !desktop_title.is_empty() {
-                s.title = desktop_title;
+        if let Some(chat) = desktop_chat(&sid) {
+            s.desktop = Some(chat.local);
+            if !chat.title.is_empty() {
+                s.title = chat.title;
             }
         }
     }
@@ -454,6 +540,39 @@ fn expand(app: AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod panel {
+    tauri_nspanel::tauri_panel! {
+        panel!(IslandPanel {
+            config: {
+                can_become_key_window: true,
+                is_floating_panel: true
+            }
+        })
+    }
+}
+
+/// macOS only shows panels (like Spotlight), not plain windows, over another app's fullscreen
+/// Space. So both windows become non-activating panels that join every Space, fullscreen ones too.
+#[cfg(target_os = "macos")]
+fn float_everywhere(w: &tauri::WebviewWindow) {
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindowCollectionBehavior as B, NSWindowStyleMask};
+    use tauri_nspanel::WebviewWindowExt;
+    let panel = match w.to_panel::<panel::IslandPanel>() {
+        Ok(p) => p,
+        Err(e) => return eprintln!("claude-code-island: {} cannot float over fullscreen apps: {}", w.label(), e),
+    };
+    panel.set_level(NSStatusWindowLevel as i64);
+    panel.set_collection_behavior(B::CanJoinAllSpaces | B::FullScreenAuxiliary | B::Stationary);
+    if let Err(e) = panel.add_style_mask(NSWindowStyleMask::NonactivatingPanel) {
+        eprintln!("claude-code-island: {} non-activating: {}", w.label(), e);
+    }
+    if std::env::var_os("CCI_DEBUG").is_some() {
+        let p = panel.as_panel();
+        eprintln!("[cci] panel {} behavior={:#x} level={} style={:#x}", w.label(), p.collectionBehavior().0, p.level(), p.styleMask().0);
+    }
+}
+
 fn place_windows(app: &AppHandle) {
     let Some(main) = app.get_webview_window("main") else { return };
     let Ok(Some(monitor)) = main.primary_monitor() else { return };
@@ -474,8 +593,12 @@ fn place_windows(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let shared: Shared = Arc::new(Mutex::new(Inner { usage: json!({}), ..Default::default() }));
-    tauri::Builder::default()
+    let sessions = recent_chats().into_iter().map(|s| (s.id.clone(), s)).collect();
+    let shared: Shared = Arc::new(Mutex::new(Inner { sessions, usage: json!({}), ..Default::default() }));
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+    builder
         .manage(shared.clone())
         .invoke_handler(tauri::generate_handler![
             get_state,
@@ -497,6 +620,12 @@ pub fn run() {
                 }
             }
             place_windows(app.handle());
+            #[cfg(target_os = "macos")]
+            for label in ["main", "badge"] {
+                if let Some(w) = app.get_webview_window(label) {
+                    float_everywhere(&w);
+                }
+            }
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
             }
