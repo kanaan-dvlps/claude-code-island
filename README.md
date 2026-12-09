@@ -13,7 +13,7 @@ Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 | **Chats** | Every chat active in the last 24 hours, with a live status: working, waiting, idle. |
 | **Usage** | Two rings: 5-hour and weekly limit, % used, % left, reset time. |
 
-Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show / Quit.
+Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show / Disconnect / Quit.
 
 ## How it works
 
@@ -52,11 +52,11 @@ Build installers (`.dmg`, `.msi`/`.exe`, `.deb`/`.AppImage`):
 npm run tauri build
 ```
 
-A GitHub Actions release workflow for all three platforms is coming.
+Tagged releases (`v*`) are built for all three platforms by GitHub Actions, as a draft release.
 
 ## Uninstall the hooks
 
-Call `uninstall_hooks` from the app, or delete the entries pointing at `127.0.0.1:47821` from `~/.claude/settings.json`.
+Tray icon → **Disconnect from Claude Code**. It removes only this app's entries from `~/.claude/settings.json` (and its `statusLine`, if Connect added it) and keeps everything else.
 
 ## Status
 
