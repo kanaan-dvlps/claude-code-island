@@ -94,6 +94,26 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
         }
         return String::new();
     }
+    // The chat moved on, so a card for it was answered in Claude Code itself: drop it and release the hook.
+    let answered_elsewhere = match event {
+        "PostToolUse" | "PostToolUseFailure" => Some(tool),
+        "UserPromptSubmit" | "Stop" => Some(""),
+        _ => None,
+    };
+    if let Some(done_tool) = answered_elsewhere {
+        let stale: Vec<u64> = inner
+            .pending
+            .iter()
+            .filter(|p| p.session_id == sid && (done_tool.is_empty() || p.tool == done_tool))
+            .map(|p| p.id)
+            .collect();
+        inner.pending.retain(|p| !stale.contains(&p.id));
+        for id in stale {
+            if let Some(tx) = inner.waiters.remove(&id) {
+                let _ = tx.send(json!({}));
+            }
+        }
+    }
     let cwd = str_of(body, "cwd");
     let s = inner.sessions.entry(sid.clone()).or_insert_with(|| Session {
         id: sid.clone(),
@@ -221,13 +241,29 @@ fn serve(app: AppHandle, shared: Shared) {
         std::thread::spawn(move || {
             // Browsers always send Origin on cross-site POSTs; Claude Code does not. Block web pages.
             let from_browser = req.headers().iter().any(|h| h.field.equiv("Origin"));
-            let (code, out) = if from_browser || *req.method() != tiny_http::Method::Post {
+            let debug = std::env::var_os("CCI_DEBUG").is_some();
+            let (code, out) = if from_browser {
+                (403, String::new())
+            } else if debug && *req.method() == tiny_http::Method::Get && req.url() == "/state" {
+                (200, serde_json::to_string(&snapshot(&shared.lock().unwrap())).unwrap_or_default())
+            } else if *req.method() != tiny_http::Method::Post {
                 (403, String::new())
             } else {
                 let mut raw = String::new();
                 let _ = req.as_reader().take(2_000_000).read_to_string(&mut raw);
                 let body: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
                 let path = req.url().to_string();
+                if debug {
+                    eprintln!(
+                        "[cci] {} event={} tool={} type={} session={} rate_limits={}",
+                        path,
+                        str_of(&body, "hook_event_name"),
+                        str_of(&body, "tool_name"),
+                        str_of(&body, "notification_type"),
+                        str_of(&body, "session_id"),
+                        body.get("rate_limits").is_some()
+                    );
+                }
                 handle(&app, &shared, &path, &body)
             };
             let _ = req.respond(tiny_http::Response::from_string(out).with_status_code(code));
@@ -264,10 +300,49 @@ fn answer(shared: State<Shared>, id: u64, decision: String, answers: Option<Valu
             "decision": {"behavior": "deny", "message": "Denied from Claude Code Island", "interrupt": false}
         }}),
     };
+    if std::env::var_os("CCI_DEBUG").is_some() {
+        eprintln!("[cci] widget answer id={} kind={} decision={}", id, pending.kind, decision);
+    }
     if let Some(tx) = inner.waiters.remove(&id) {
         let _ = tx.send(response);
     }
     Ok(())
+}
+
+fn tray_label(connected: bool) -> &'static str {
+    if connected { "Disconnect from Claude Code" } else { "Connect to Claude Code" }
+}
+
+/// Tells the tray menu and the widget whether the hooks are in ~/.claude/settings.json right now.
+fn sync_connection(app: &AppHandle) -> bool {
+    let connected = hooks::installed();
+    if let Some(item) = app.try_state::<MenuItem<tauri::Wry>>() {
+        let _ = item.set_text(tray_label(connected));
+    }
+    let _ = app.emit("hooks", connected);
+    if std::env::var_os("CCI_DEBUG").is_some() {
+        eprintln!("[cci] connected -> {}", connected);
+    }
+    connected
+}
+
+#[tauri::command]
+fn hooks_installed(app: AppHandle) -> bool {
+    sync_connection(&app)
+}
+
+#[tauri::command]
+fn connect(app: AppHandle) -> Result<String, String> {
+    let result = hooks::install();
+    sync_connection(&app);
+    result
+}
+
+#[tauri::command]
+fn disconnect(app: AppHandle) -> Result<(), String> {
+    let result = hooks::uninstall();
+    sync_connection(&app);
+    result
 }
 
 #[tauri::command]
@@ -319,9 +394,9 @@ pub fn run() {
             answer,
             minimize,
             expand,
-            hooks::hooks_installed,
-            hooks::install_hooks,
-            hooks::uninstall_hooks
+            hooks_installed,
+            connect,
+            disconnect
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -333,18 +408,28 @@ pub fn run() {
             }
 
             let show = MenuItem::with_id(app, "show", "Show widget", true, None::<&str>)?;
-            let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect from Claude Code", true, None::<&str>)?;
+            let connection = MenuItem::with_id(app, "connection", tray_label(hooks::installed()), true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &disconnect, &quit])?;
-            let mut tray = TrayIconBuilder::new().menu(&menu).on_menu_event(|app, e| match e.id.as_ref() {
+            let menu = Menu::with_items(app, &[&show, &connection, &quit])?;
+            app.manage(connection);
+            let mut tray = TrayIconBuilder::new().menu(&menu).on_menu_event(|app, e| {
+                if std::env::var_os("CCI_DEBUG").is_some() {
+                    eprintln!("[cci] tray click {}", e.id.as_ref());
+                }
+                match e.id.as_ref() {
                 "show" => expand(app.clone()),
-                "disconnect" => {
-                    if let Err(err) = hooks::uninstall_hooks() {
-                        eprintln!("claude-code-island: disconnect failed: {}", err);
+                "connection" => {
+                    let result = if hooks::installed() { hooks::uninstall() } else { hooks::install().map(|_| ()) };
+                    if let Err(err) = result {
+                        eprintln!("claude-code-island: connect/disconnect failed: {}", err);
                     }
+                    sync_connection(app);
+                    // Show the result right away in the widget too.
+                    expand(app.clone());
                 }
                 "quit" => app.exit(0),
                 _ => {}
+                }
             });
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());

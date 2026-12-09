@@ -174,7 +174,14 @@ export default function App() {
   const [note, setNote] = useState("");
   const root = useRef<HTMLDivElement>(null);
 
-  useEffect(() => { invoke<boolean>("hooks_installed").then(setHooksOk).catch(() => {}); }, []);
+  // Re-check every 30s: something else can rewrite ~/.claude/settings.json and drop the hooks.
+  useEffect(() => {
+    const check = () => invoke<boolean>("hooks_installed").then(setHooksOk).catch(() => {});
+    check();
+    const t = setInterval(check, 30000);
+    const un = listen<boolean>("hooks", (e) => setHooksOk(e.payload));
+    return () => { clearInterval(t); un.then((f) => f()); };
+  }, []);
 
   // Fit the window to the card so the empty area around it doesn't block clicks.
   useLayoutEffect(() => {
@@ -200,7 +207,7 @@ export default function App() {
     setSpeaking(true);
   };
 
-  const install = () => invoke<string>("install_hooks").then((n) => { setHooksOk(true); setNote(n); }).catch((e) => setNote(String(e)));
+  const install = () => invoke<string>("connect").then((n) => { setHooksOk(true); setNote(n); }).catch((e) => setNote(String(e)));
 
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "overview", label: "Overview" },

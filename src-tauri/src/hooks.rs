@@ -56,16 +56,14 @@ fn is_ours(entry: &Value) -> bool {
     })
 }
 
-#[tauri::command]
-pub fn hooks_installed() -> bool {
+pub fn installed() -> bool {
     read_settings().map_or(false, |s| {
         s["hooks"].as_object().map_or(false, |events| events.values().flat_map(|v| v.as_array()).flatten().any(is_ours))
     })
 }
 
 /// Returns a note for the user, e.g. when an existing statusLine was left alone.
-#[tauri::command]
-pub fn install_hooks() -> Result<String, String> {
+pub fn install() -> Result<String, String> {
     let mut settings = read_settings()?;
     if !settings.is_object() {
         return Err("settings.json is not a JSON object".into());
@@ -95,8 +93,7 @@ pub fn install_hooks() -> Result<String, String> {
     Ok(note)
 }
 
-#[tauri::command]
-pub fn uninstall_hooks() -> Result<(), String> {
+pub fn uninstall() -> Result<(), String> {
     let mut settings = read_settings()?;
     if let Some(events) = settings["hooks"].as_object_mut() {
         for list in events.values_mut() {
@@ -125,17 +122,17 @@ mod tests {
         let mine = json!({"model": "opus", "hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "say done"}]}]}});
         std::fs::write(home.join(".claude/settings.json"), mine.to_string()).unwrap();
 
-        install_hooks().unwrap();
-        install_hooks().unwrap();
+        install().unwrap();
+        install().unwrap();
         let s = read_settings().unwrap();
-        assert!(hooks_installed());
+        assert!(installed());
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
         assert_eq!(s["statusLine"]["command"], statusline_command());
 
-        uninstall_hooks().unwrap();
+        uninstall().unwrap();
         let s = read_settings().unwrap();
-        assert!(!hooks_installed());
+        assert!(!installed());
         assert_eq!(s, mine);
         std::fs::remove_dir_all(&home).ok();
     }

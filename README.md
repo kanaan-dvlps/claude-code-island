@@ -13,7 +13,7 @@ Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 | **Chats** | Every chat active in the last 24 hours, with a live status: working, waiting, idle. |
 | **Usage** | Two rings: 5-hour and weekly limit, % used, % left, reset time. |
 
-Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show / Disconnect / Quit.
+Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show widget / Connect or Disconnect (always shows what a click will do) / Quit.
 
 ## How it works
 
@@ -46,6 +46,8 @@ npm run tauri dev
 
 Try it without Claude: `sh scripts/demo.sh` sends fake chats, a permission and a question.
 
+Debugging: start with `CCI_DEBUG=1 npm run tauri dev` to log every hook request, widget answer, tray click and connection change, and to serve the current state at `GET http://127.0.0.1:47821/state`.
+
 Build installers (`.dmg`, `.msi`/`.exe`, `.deb`/`.AppImage`):
 
 ```bash
@@ -56,7 +58,7 @@ Tagged releases (`v*`) are built for all three platforms by GitHub Actions, as a
 
 ## Uninstall the hooks
 
-Tray icon → **Disconnect from Claude Code**. It removes only this app's entries from `~/.claude/settings.json` (and its `statusLine`, if Connect added it) and keeps everything else.
+Tray icon → **Disconnect from Claude Code** (the same item reads **Connect to Claude Code** while disconnected). It removes only this app's entries from `~/.claude/settings.json` (and its `statusLine`, if Connect added it) and keeps everything else.
 
 ## Status
 
