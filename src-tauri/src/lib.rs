@@ -70,7 +70,8 @@ struct Inner {
 /// Added to a chat's context once (and again after /compact), so every question reaches the widget.
 const BRIEF: &str = "Claude Code Island is running: the user follows this chat from a desktop widget and answers there. \
 Whenever you need the user to choose, confirm, approve or answer something, ask with the AskUserQuestion tool \
-(2-4 short options; the user can also type their own answer), not as a plain-text question at the end of your message.";
+(2-4 short options; the user can also type their own answer), not as a plain-text question at the end of your message. \
+A question placed anywhere else (plain text, or a next-step or wrap-up box your app draws) never reaches the widget.";
 
 /// SessionStart always briefs; UserPromptSubmit briefs chats that started before the widget did.
 fn brief(inner: &mut Inner, body: &Value) -> Option<Value> {
