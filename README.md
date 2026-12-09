@@ -9,7 +9,7 @@ Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 | Tab | What you get |
 |---|---|
 | **Overview** | Up to 3 lines in plain words on what all your chats are doing, plus each agent in 2-3 words. "Read aloud" speaks the summary. |
-| **Permissions** | Pending tool permissions (Allow / Deny / In terminal) and `AskUserQuestion` questions, stacked, with the chat title. |
+| **Needs you** | Everything a chat is waiting on you for, stacked, with the chat title: tool permissions (Allow / Deny / In terminal) and questions (click an option or type your own answer). While the widget runs, each chat is told to ask its questions with `AskUserQuestion`, so they land here instead of only in the chat. |
 | **Chats** | Every chat active in the last 24 hours, with a live status: working, waiting, idle. |
 | **Usage** | Two rings: 5-hour and weekly limit, % used, % left, reset time. |
 
@@ -22,7 +22,7 @@ The app runs a tiny HTTP server on `127.0.0.1:47821`. Clicking **Connect** adds 
 - `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd` → `POST /hook` (chat status)
 - `PermissionRequest` → `POST /permission` (waits for your click, up to 5 minutes)
 - `PreToolUse` on `AskUserQuestion` → `POST /question` (waits for your answer)
-- `statusLine` → `curl … /statusline` (5h / weekly usage from `rate_limits`)
+- `statusLine` → `curl … /statusline` every 30 s (`refreshInterval`) (5h / weekly usage from `rate_limits`). Usage comes only from Claude Code chats running in a terminal: the desktop app does not run your statusLine.
 
 They are plain `http` hooks. When the app is not running the request fails, and Claude Code carries on as normal with its own prompts. **In terminal** hands a prompt back to Claude Code's normal dialog.
 
@@ -31,7 +31,7 @@ Requests that carry a browser `Origin` header are refused, so web pages can't po
 ### Notes
 
 - Usage only exists on claude.ai Pro / Max plans, and shows after the first reply in a session.
-- If you already have a `statusLine`, Connect leaves it alone. Add this to your script to feed the usage rings: pipe its stdin JSON to `curl -s --max-time 2 --data-binary @- http://127.0.0.1:47821/statusline`.
+- If you already have a `statusLine`, Connect leaves it alone. Add this to your script to feed the usage rings: pipe its stdin JSON to `curl -s --max-time 2 --data-binary @- http://127.0.0.1:47821/statusline`. Set `"refreshInterval": 30` on it to keep the rings live.
 - The Overview summary is built from chat statuses on your machine. No AI call, no tokens.
 - Nothing leaves your machine.
 

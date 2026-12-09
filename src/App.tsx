@@ -1,18 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { useLayoutEffect, useRef, useState } from "react";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { useIsland, type Pending, type Question, type Session, type UsageWindow } from "./store";
 import "./App.css";
 
-type Status = "working" | "waiting" | "idle";
-interface Session { id: string; title: string; project: string; status: Status; detail: string; last: number }
-interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
-interface Pending { id: number; session_id: string; chat: string; kind: "permission" | "question"; tool: string; input: Record<string, unknown>; created: number }
-interface UsageWindow { used_percentage?: number; resets_at?: number }
-interface Snapshot { sessions: Session[]; pending: Pending[]; usage: { five_hour?: UsageWindow; seven_day?: UsageWindow } }
-
 type Tab = "overview" | "perms" | "chats" | "usage";
-const EMPTY: Snapshot = { sessions: [], pending: [], usage: {} };
 
 const TOOL_WORDS: Record<string, string> = {
   Bash: "running commands", Edit: "editing files", MultiEdit: "editing files", Write: "writing files",
@@ -87,25 +78,29 @@ function Ring({ label, w, weekly }: { label: string; w?: UsageWindow; weekly: bo
       </div>
       <div className="usage-foot">
         <div>{known ? `${100 - used}% left` : "no data yet"}</div>
-        <small>{known ? resetText(w, weekly) : "after next reply"}</small>
+        <small>{known ? resetText(w, weekly) : "after a terminal chat replies"}</small>
       </div>
     </div>
   );
 }
 
 function QuestionCard({ p }: { p: Pending }) {
+  const answer = useIsland((s) => s.answer);
   const qs = (p.input.questions as Question[] | undefined) ?? [];
   const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [own, setOwn] = useState<Record<string, string>>({});
   const single = qs.length === 1 && !qs[0].multiSelect;
-  const send = (answers: Record<string, string[]>) =>
-    invoke("answer", { id: p.id, decision: "allow", answers: Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.join(", ")])) });
+  // A typed answer wins over picked buttons for that question.
+  const answerOf = (q: Question, chosen = picked) => own[q.question]?.trim() || (chosen[q.question] ?? []).join(", ");
+  const send = (chosen = picked) =>
+    answer(p.id, "allow", Object.fromEntries(qs.map((q) => [q.question, answerOf(q, chosen)])));
   const pick = (q: Question, label: string) => {
     if (single) return send({ [q.question]: [label] });
     const cur = picked[q.question] ?? [];
     const next = q.multiSelect ? (cur.includes(label) ? cur.filter((x) => x !== label) : [...cur, label]) : [label];
     setPicked({ ...picked, [q.question]: next });
   };
-  const ready = qs.every((q) => (picked[q.question] ?? []).length > 0);
+  const ready = qs.every((q) => answerOf(q) !== "");
   return (
     <div className="card">
       <div className="card-head"><span className="chat">{p.chat}</span><span className="kind">Question</span></div>
@@ -119,18 +114,22 @@ function QuestionCard({ p }: { p: Pending }) {
                 onClick={() => pick(q, o.label)}>{o.label}</button>
             ))}
           </div>
+          <input className="own" placeholder="Or type your own answer…" value={own[q.question] ?? ""}
+            onChange={(e) => setOwn({ ...own, [q.question]: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Enter" && ready) send(); }} />
         </div>
       ))}
       <div className="btns">
-        {!single && <button className="btn primary" disabled={!ready} onClick={() => send(picked)}>Send</button>}
-        <button className="btn" onClick={() => invoke("answer", { id: p.id, decision: "terminal" })}>In terminal</button>
+        {(!single || ready) && <button className="btn primary" disabled={!ready} onClick={() => send()}>Send</button>}
+        <button className="btn" onClick={() => answer(p.id, "terminal")}>In terminal</button>
       </div>
     </div>
   );
 }
 
 function PermissionCard({ p }: { p: Pending }) {
-  const act = (decision: string) => invoke("answer", { id: p.id, decision });
+  const answer = useIsland((s) => s.answer);
+  const act = (decision: "allow" | "deny" | "terminal") => answer(p.id, decision);
   return (
     <div className="card">
       <div className="card-head"><span className="chat">{p.chat}</span><span className="kind">{p.tool}</span></div>
@@ -145,43 +144,21 @@ function PermissionCard({ p }: { p: Pending }) {
   );
 }
 
-function useSnapshot(): Snapshot {
-  const [snap, setSnap] = useState<Snapshot>(EMPTY);
-  useEffect(() => {
-    invoke<Snapshot>("get_state").then(setSnap).catch(() => {});
-    const un = listen<Snapshot>("state", (e) => setSnap(e.payload));
-    // Re-render every 30s so "ago" labels and the 24h cut-off stay current.
-    const t = setInterval(() => invoke<Snapshot>("get_state").then(setSnap).catch(() => {}), 30000);
-    return () => { un.then((f) => f()); clearInterval(t); };
-  }, []);
-  return snap;
-}
-
 export function Badge() {
-  const { pending } = useSnapshot();
+  const pending = useIsland((s) => s.pending.length);
+  const expand = useIsland((s) => s.expand);
   return (
-    <button className="badge" aria-label="Open Claude Code Island" onClick={() => invoke("expand")}>
-      <span className="badge-dot" />{pending.length > 0 ? pending.length : ""}
+    <button className="badge" aria-label="Open Claude Code Island" onClick={expand}>
+      <span className="badge-dot" />{pending > 0 ? pending : ""}
     </button>
   );
 }
 
 export default function App() {
-  const snap = useSnapshot();
+  const { sessions, pending, usage, usage_at, connected, note, connect, openChat, minimize } = useIsland();
   const [tab, setTab] = useState<Tab>("overview");
   const [speaking, setSpeaking] = useState(false);
-  const [hooksOk, setHooksOk] = useState(true);
-  const [note, setNote] = useState("");
   const root = useRef<HTMLDivElement>(null);
-
-  // Re-check every 30s: something else can rewrite ~/.claude/settings.json and drop the hooks.
-  useEffect(() => {
-    const check = () => invoke<boolean>("hooks_installed").then(setHooksOk).catch(() => {});
-    check();
-    const t = setInterval(check, 30000);
-    const un = listen<boolean>("hooks", (e) => setHooksOk(e.payload));
-    return () => { clearInterval(t); un.then((f) => f()); };
-  }, []);
 
   // Fit the window to the card so the empty area around it doesn't block clicks.
   useLayoutEffect(() => {
@@ -194,7 +171,6 @@ export default function App() {
     return () => ro.disconnect();
   }, []);
 
-  const { sessions, pending, usage } = snap;
   const text = summary(sessions);
 
   const speak = () => {
@@ -207,11 +183,9 @@ export default function App() {
     setSpeaking(true);
   };
 
-  const install = () => invoke<string>("connect").then((n) => { setHooksOk(true); setNote(n); }).catch((e) => setNote(String(e)));
-
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: "overview", label: "Overview" },
-    { id: "perms", label: "Permissions", count: pending.length },
+    { id: "perms", label: "Needs you", count: pending.length },
     { id: "chats", label: "Chats", count: sessions.length },
     { id: "usage", label: "Usage" },
   ];
@@ -222,7 +196,7 @@ export default function App() {
         <div className="brand" data-tauri-drag-region>
           <span className="logo" /><b>Claude Code</b><span className="muted">{sessions.filter((s) => s.status !== "idle").length} active</span>
         </div>
-        <button className="icon-btn" aria-label="Minimize to notch" onClick={() => invoke("minimize")}>
+        <button className="icon-btn" aria-label="Minimize to notch" onClick={minimize}>
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 7h8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /></svg>
         </button>
       </div>
@@ -237,10 +211,10 @@ export default function App() {
       </div>
 
       <div className="body">
-        {!hooksOk && (
+        {!connected && (
           <div className="banner">
             <span>Not connected to Claude Code yet.</span>
-            <button className="btn primary" onClick={install}>Connect</button>
+            <button className="btn primary" onClick={connect}>Connect</button>
           </div>
         )}
         {note && <div className="note">{note}</div>}
@@ -274,7 +248,9 @@ export default function App() {
         {tab === "chats" && (
           <div className="stack">
             {sessions.map((s) => (
-              <div className="chat-row" key={s.id}>
+              <div className={s.desktop ? "chat-row link" : "chat-row"} key={s.id}
+                title={s.desktop ? "Open in the Claude app" : "Running in a terminal"}
+                onClick={() => s.desktop && openChat(s.id)}>
                 <span className={`dot ${s.status}`} />
                 <div className="chat-main"><b>{s.title}</b><small>{s.project} · {s.detail}</small></div>
                 <div className="chat-side"><span className={`doing ${s.status}`}>{s.status}</span><small>{ago(s.last)}</small></div>
@@ -288,6 +264,7 @@ export default function App() {
           <div className="usage">
             <Ring label="5-hour" w={usage.five_hour} weekly={false} />
             <Ring label="Weekly" w={usage.seven_day} weekly />
+            {usage_at > 0 && <small className="usage-at">updated {ago(usage_at) === "now" ? "just now" : `${ago(usage_at)} ago`} · from your last terminal chat reply</small>}
           </div>
         )}
       </div>

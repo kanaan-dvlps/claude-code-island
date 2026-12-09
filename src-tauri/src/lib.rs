@@ -24,6 +24,8 @@ struct Session {
     status: String,
     detail: String,
     last: u64,
+    /// The Claude desktop app's own id for this chat (`local_…`), when the chat runs there.
+    desktop: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -43,7 +45,29 @@ struct Inner {
     pending: Vec<Pending>,
     waiters: HashMap<u64, mpsc::Sender<Value>>,
     usage: Value,
+    /// When usage last arrived (ms). Usage only comes from a terminal chat's statusline.
+    usage_at: u64,
     next_id: u64,
+    /// Sessions already told to ask through AskUserQuestion (see BRIEF).
+    briefed: std::collections::HashSet<String>,
+}
+
+/// Added to a chat's context once (and again after /compact), so every question reaches the widget.
+const BRIEF: &str = "Claude Code Island is running: the user follows this chat from a desktop widget and answers there. \
+Whenever you need the user to choose, confirm, approve or answer something, ask with the AskUserQuestion tool \
+(2-4 short options; the user can also type their own answer), not as a plain-text question at the end of your message.";
+
+/// SessionStart always briefs; UserPromptSubmit briefs chats that started before the widget did.
+fn brief(inner: &mut Inner, body: &Value) -> Option<Value> {
+    let event = str_of(body, "hook_event_name");
+    let id = str_of(body, "session_id").to_string();
+    match event {
+        "SessionEnd" => { inner.briefed.remove(&id); None }
+        "SessionStart" => { inner.briefed.insert(id); Some(event) }
+        "UserPromptSubmit" if inner.briefed.insert(id) => Some(event),
+        _ => None,
+    }
+    .map(|event| json!({"hookSpecificOutput": {"hookEventName": event, "additionalContext": BRIEF}}))
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -53,6 +77,7 @@ struct Snapshot {
     sessions: Vec<Session>,
     pending: Vec<Pending>,
     usage: Value,
+    usage_at: u64,
 }
 
 fn now_ms() -> u64 {
@@ -67,16 +92,47 @@ fn snapshot(inner: &Inner) -> Snapshot {
     let cutoff = now_ms().saturating_sub(INACTIVE_MS);
     let mut sessions: Vec<Session> = inner.sessions.values().filter(|s| s.last >= cutoff).cloned().collect();
     sessions.sort_by(|a, b| b.last.cmp(&a.last));
-    Snapshot { sessions, pending: inner.pending.clone(), usage: inner.usage.clone() }
+    Snapshot { sessions, pending: inner.pending.clone(), usage: inner.usage.clone(), usage_at: inner.usage_at }
 }
 
 fn emit(app: &AppHandle, shared: &Shared) {
+    // One store (this process): every change goes to both windows from here.
     let snap = snapshot(&shared.lock().unwrap());
     let _ = app.emit("state", snap);
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Finds a chat in the Claude desktop app's session store by its Claude Code session id.
+/// Returns the app's id (`local_…`) and title. Not a documented format: no match just means "not a desktop chat".
+fn desktop_chat(cli_id: &str) -> Option<(String, String)> {
+    fn walk(dir: &std::path::Path, cli_id: &str, depth: u8) -> Option<(String, String)> {
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            let path = entry.path();
+            if path.is_dir() && depth < 3 {
+                if let Some(found) = walk(&path, cli_id, depth + 1) {
+                    return Some(found);
+                }
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !(name.starts_with("local_") && name.ends_with(".json")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            if !text.contains(cli_id) {
+                continue;
+            }
+            let v: Value = serde_json::from_str(&text).ok()?;
+            if v["cliSessionId"] == cli_id {
+                return Some((str_of(&v, "sessionId").to_string(), str_of(&v, "title").to_string()));
+            }
+        }
+        None
+    }
+    walk(&dirs::config_dir()?.join("Claude").join("claude-code-sessions"), cli_id, 0)
 }
 
 /// Updates the chat's status from one hook event. Returns the chat title.
@@ -115,6 +171,8 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
         }
     }
     let cwd = str_of(body, "cwd");
+    // First event the widget sees from this chat (it may be mid-turn after a widget restart).
+    let first_seen = !inner.sessions.contains_key(&sid);
     let s = inner.sessions.entry(sid.clone()).or_insert_with(|| Session {
         id: sid.clone(),
         title: basename(cwd),
@@ -122,6 +180,7 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
         status: "idle".into(),
         detail: String::new(),
         last: 0,
+        desktop: None,
     });
     let title = str_of(body, "session_title");
     if !title.is_empty() {
@@ -129,6 +188,15 @@ fn apply_event(inner: &mut Inner, body: &Value, status_override: Option<&str>) -
     }
     if !cwd.is_empty() {
         s.project = basename(cwd);
+    }
+    // Desktop app chats send no session_title: read the app's own title (it may be set after the first turn).
+    if title.is_empty() && (first_seen || matches!(event, "SessionStart" | "UserPromptSubmit" | "Stop")) {
+        if let Some((local, desktop_title)) = desktop_chat(&sid) {
+            s.desktop = Some(local);
+            if !desktop_title.is_empty() {
+                s.title = desktop_title;
+            }
+        }
     }
     let (status, detail) = match (status_override, event) {
         (Some(st), _) => (st.to_string(), format!("needs you: {}", tool)),
@@ -204,19 +272,26 @@ fn statusline_text(usage: &Value) -> String {
 fn handle(app: &AppHandle, shared: &Shared, path: &str, body: &Value) -> (u16, String) {
     match path {
         "/hook" => {
-            apply_event(&mut shared.lock().unwrap(), body, None);
+            let reply = {
+                let mut inner = shared.lock().unwrap();
+                apply_event(&mut inner, body, None);
+                brief(&mut inner, body)
+            };
             emit(app, shared);
-            (200, "{}".into())
+            (200, reply.map_or("{}".into(), |r| r.to_string()))
         }
-        // AskUserQuestion is answered through /question (PreToolUse), not here.
-        "/permission" if str_of(body, "tool_name") == "AskUserQuestion" => (200, "{}".into()),
+        "/permission" if str_of(body, "tool_name") == "AskUserQuestion" => {
+            (200, wait_for_answer(app, shared, body, "question").to_string())
+        }
         "/permission" => (200, wait_for_answer(app, shared, body, "permission").to_string()),
-        "/question" => (200, wait_for_answer(app, shared, body, "question").to_string()),
+        // Older versions answered questions here, blocking Claude Code's own dialog. Never block now.
+        "/question" => (200, "{}".into()),
         "/statusline" => {
             let text = {
                 let mut inner = shared.lock().unwrap();
                 if let Some(rl) = body.get("rate_limits").filter(|v| v.is_object()) {
                     inner.usage = rl.clone();
+                    inner.usage_at = now_ms();
                 }
                 statusline_text(&inner.usage)
             };
@@ -281,15 +356,17 @@ fn get_state(shared: State<Shared>) -> Snapshot {
 fn answer(shared: State<Shared>, id: u64, decision: String, answers: Option<Value>) -> Result<(), String> {
     let mut inner = shared.lock().unwrap();
     let pending = inner.pending.iter().find(|p| p.id == id).cloned().ok_or("already answered")?;
+    if std::env::var_os("CCI_DEBUG").is_some() {
+        eprintln!("[cci] widget answer id={} kind={} decision={} answers={}", id, pending.kind, decision, answers.as_ref().map_or(String::new(), |a| a.to_string()));
+    }
     let response = match (pending.kind.as_str(), decision.as_str()) {
         (_, "terminal") => json!({}),
         ("question", _) => json!({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "allow",
-            "updatedInput": {
+            "hookEventName": "PermissionRequest",
+            "decision": {"behavior": "allow", "updatedInput": {
                 "questions": pending.input.get("questions").cloned().unwrap_or(json!([])),
                 "answers": answers.unwrap_or(json!({}))
-            }
+            }}
         }}),
         (_, "allow") => json!({"hookSpecificOutput": {
             "hookEventName": "PermissionRequest",
@@ -300,9 +377,6 @@ fn answer(shared: State<Shared>, id: u64, decision: String, answers: Option<Valu
             "decision": {"behavior": "deny", "message": "Denied from Claude Code Island", "interrupt": false}
         }}),
     };
-    if std::env::var_os("CCI_DEBUG").is_some() {
-        eprintln!("[cci] widget answer id={} kind={} decision={}", id, pending.kind, decision);
-    }
     if let Some(tx) = inner.waiters.remove(&id) {
         let _ = tx.send(response);
     }
@@ -343,6 +417,20 @@ fn disconnect(app: AppHandle) -> Result<(), String> {
     let result = hooks::uninstall();
     sync_connection(&app);
     result
+}
+
+/// Opens a desktop app chat in the Claude app (the same link the app registers for "continue session").
+#[tauri::command]
+fn open_chat(shared: State<Shared>, id: String) -> Result<(), String> {
+    let local = shared.lock().unwrap().sessions.get(&id).and_then(|s| s.desktop.clone()).ok_or("not a desktop app chat")?;
+    let url = format!("claude://code/continue?session={}", local);
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let result = std::process::Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+    #[cfg(target_os = "linux")]
+    let result = std::process::Command::new("xdg-open").arg(&url).spawn();
+    result.map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -396,12 +484,18 @@ pub fn run() {
             expand,
             hooks_installed,
             connect,
-            disconnect
+            disconnect,
+            open_chat
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            if hooks::outdated() {
+                if let Err(err) = hooks::install() {
+                    eprintln!("claude-code-island: updating hooks failed: {}", err);
+                }
+            }
             place_windows(app.handle());
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();

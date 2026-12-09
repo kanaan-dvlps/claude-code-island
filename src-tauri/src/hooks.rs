@@ -13,8 +13,9 @@ const HOOKS: &[(&str, &str, &str, u64)] = &[
     ("Notification", "", "/hook", 5),
     ("Stop", "", "/hook", 5),
     ("SessionEnd", "", "/hook", 5),
+    // Permissions and AskUserQuestion both: this hook does not hold back Claude Code's own prompt,
+    // so the user can answer in the chat or in the widget, whichever comes first.
     ("PermissionRequest", "", "/permission", 330),
-    ("PreToolUse", "AskUserQuestion", "/question", 330),
 ];
 
 fn base_url() -> String {
@@ -62,29 +63,31 @@ pub fn installed() -> bool {
     })
 }
 
+/// Connected with an older version's hooks (the blocking /question one)? Reconnecting replaces them.
+pub fn outdated() -> bool {
+    read_settings().map_or(false, |s| {
+        s["hooks"].to_string().contains(&format!("{}/question", base_url()))
+            || (s["statusLine"]["command"] == statusline_command() && s["statusLine"].get("refreshInterval").is_none())
+    })
+}
+
 /// Returns a note for the user, e.g. when an existing statusLine was left alone.
 pub fn install() -> Result<String, String> {
     let mut settings = read_settings()?;
     if !settings.is_object() {
         return Err("settings.json is not a JSON object".into());
     }
+    // Start from none of ours, so entries from an older version (like a blocking one) go away.
+    strip_hooks(&mut settings);
     for (event, matcher, endpoint, timeout) in HOOKS {
-        let list = settings["hooks"][*event].as_array().cloned().unwrap_or_default();
+        let mut list = settings["hooks"][*event].as_array().cloned().unwrap_or_default();
         let url = format!("{}{}", base_url(), endpoint);
-        let exists = list.iter().any(|e| {
-            e["matcher"].as_str().unwrap_or("") == *matcher
-                && e["hooks"].as_array().map_or(false, |hs| hs.iter().any(|h| h["url"] == url))
-        });
-        if !exists {
-            let mut list = list;
-            list.push(json!({"matcher": matcher, "hooks": [{"type": "http", "url": url, "timeout": timeout}]}));
-            settings["hooks"][*event] = Value::Array(list);
-        }
+        list.push(json!({"matcher": matcher, "hooks": [{"type": "http", "url": url, "timeout": timeout}]}));
+        settings["hooks"][*event] = Value::Array(list);
     }
-    let note = if settings.get("statusLine").is_none() {
-        settings["statusLine"] = json!({"type": "command", "command": statusline_command()});
-        String::new()
-    } else if settings["statusLine"]["command"] == statusline_command() {
+    // refreshInterval: open terminal chats re-send usage every 30s, not only after a reply.
+    let note = if settings.get("statusLine").is_none() || settings["statusLine"]["command"] == statusline_command() {
+        settings["statusLine"] = json!({"type": "command", "command": statusline_command(), "refreshInterval": 30});
         String::new()
     } else {
         "You already have a statusLine, so it was left alone. Usage % needs it to POST its input to /statusline (see README).".into()
@@ -93,8 +96,7 @@ pub fn install() -> Result<String, String> {
     Ok(note)
 }
 
-pub fn uninstall() -> Result<(), String> {
-    let mut settings = read_settings()?;
+fn strip_hooks(settings: &mut Value) {
     if let Some(events) = settings["hooks"].as_object_mut() {
         for list in events.values_mut() {
             if let Some(arr) = list.as_array_mut() {
@@ -103,6 +105,11 @@ pub fn uninstall() -> Result<(), String> {
         }
         events.retain(|_, v| v.as_array().map_or(true, |a| !a.is_empty()));
     }
+}
+
+pub fn uninstall() -> Result<(), String> {
+    let mut settings = read_settings()?;
+    strip_hooks(&mut settings);
     if settings["statusLine"]["command"] == statusline_command() {
         settings.as_object_mut().map(|o| o.remove("statusLine"));
     }
@@ -119,7 +126,9 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         // SAFETY: single test touching HOME.
         unsafe { std::env::set_var("HOME", &home) };
-        let mine = json!({"model": "opus", "hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "say done"}]}]}});
+        // Includes an entry from an older version (blocking AskUserQuestion hook) that install must replace.
+        let old = json!({"matcher": "AskUserQuestion", "hooks": [{"type": "http", "url": format!("{}/question", base_url())}]});
+        let mine = json!({"model": "opus", "hooks": {"Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "say done"}]}], "PreToolUse": [old]}});
         std::fs::write(home.join(".claude/settings.json"), mine.to_string()).unwrap();
 
         install().unwrap();
@@ -127,13 +136,17 @@ mod tests {
         let s = read_settings().unwrap();
         assert!(installed());
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
-        assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+        assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+        assert!(!s.to_string().contains("/question"));
         assert_eq!(s["statusLine"]["command"], statusline_command());
+        assert_eq!(s["statusLine"]["refreshInterval"], 30);
 
         uninstall().unwrap();
         let s = read_settings().unwrap();
         assert!(!installed());
-        assert_eq!(s, mine);
+        let mut expected = mine.clone();
+        expected["hooks"].as_object_mut().unwrap().remove("PreToolUse");
+        assert_eq!(s, expected);
         std::fs::remove_dir_all(&home).ok();
     }
 }

@@ -75,3 +75,8 @@ button { font-family: inherit; cursor: pointer; }
 
 .badge { display: flex; align-items: center; justify-content: center; gap: 6px; width: 64px; height: 24px; margin-top: 2px; border: 0; border-radius: 12px; background: var(--accent); color: #1a1205; font-size: 12px; font-weight: 700; }
 .badge-dot { width: 7px; height: 7px; border-radius: 50%; background: #1a1205; }
+.own { width: 100%; box-sizing: border-box; margin-top: 8px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); color: #dfe3ea; font-size: 12px; outline: none; }
+.own:focus { border-color: var(--accent); }
+.chat-row.link { cursor: pointer; }
+.chat-row.link:hover { background: rgba(255,255,255,.05); }
+.usage-at { grid-column: 1 / -1; text-align: center; color: rgba(223,227,234,.55); font-size: 11px; }
