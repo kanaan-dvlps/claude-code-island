@@ -1,4 +1,5 @@
 mod hooks;
+mod usage;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -13,6 +14,8 @@ use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State};
 pub const PORT: u16 = 47821;
 /// How long a permission/question waits for a click before Claude Code falls back to its own prompt.
 const ANSWER_WAIT: Duration = Duration::from_secs(300);
+/// How often plan usage is re-read (see usage.rs).
+const USAGE_EVERY: Duration = Duration::from_secs(60);
 /// Chats with no event for this long are treated as inactive and hidden.
 const INACTIVE_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -45,8 +48,9 @@ struct Inner {
     pending: Vec<Pending>,
     waiters: HashMap<u64, mpsc::Sender<Value>>,
     usage: Value,
-    /// When usage last arrived (ms). Usage only comes from a terminal chat's statusline.
+    /// When usage was last read (ms), and why the last read failed, if it did.
     usage_at: u64,
+    usage_error: String,
     next_id: u64,
     /// Sessions already told to ask through AskUserQuestion (see BRIEF).
     briefed: std::collections::HashSet<String>,
@@ -78,6 +82,7 @@ struct Snapshot {
     pending: Vec<Pending>,
     usage: Value,
     usage_at: u64,
+    usage_error: String,
 }
 
 fn now_ms() -> u64 {
@@ -92,7 +97,7 @@ fn snapshot(inner: &Inner) -> Snapshot {
     let cutoff = now_ms().saturating_sub(INACTIVE_MS);
     let mut sessions: Vec<Session> = inner.sessions.values().filter(|s| s.last >= cutoff).cloned().collect();
     sessions.sort_by(|a, b| b.last.cmp(&a.last));
-    Snapshot { sessions, pending: inner.pending.clone(), usage: inner.usage.clone(), usage_at: inner.usage_at }
+    Snapshot { sessions, pending: inner.pending.clone(), usage: inner.usage.clone(), usage_at: inner.usage_at, usage_error: inner.usage_error.clone() }
 }
 
 fn emit(app: &AppHandle, shared: &Shared) {
@@ -372,18 +377,9 @@ fn handle(app: &AppHandle, shared: &Shared, path: &str, body: &Value) -> (u16, S
         "/permission" => (200, wait_for_answer(app, shared, body, "permission").to_string()),
         // Older versions answered questions here, blocking Claude Code's own dialog. Never block now.
         "/question" => (200, "{}".into()),
-        "/statusline" => {
-            let text = {
-                let mut inner = shared.lock().unwrap();
-                if let Some(rl) = body.get("rate_limits").filter(|v| v.is_object()) {
-                    inner.usage = rl.clone();
-                    inner.usage_at = now_ms();
-                }
-                statusline_text(&inner.usage)
-            };
-            emit(app, shared);
-            (200, text)
-        }
+        // Older versions fed usage from the statusLine. Its numbers go stale in idle chats, so it
+        // no longer writes; it only shows the live numbers, for setups that still call it.
+        "/statusline" => (200, statusline_text(&shared.lock().unwrap().usage)),
         _ => (404, String::new()),
     }
 }
@@ -492,7 +488,7 @@ fn hooks_installed(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-fn connect(app: AppHandle) -> Result<String, String> {
+fn connect(app: AppHandle) -> Result<(), String> {
     let result = hooks::install();
     sync_connection(&app);
     result
@@ -505,11 +501,16 @@ fn disconnect(app: AppHandle) -> Result<(), String> {
     result
 }
 
-/// Opens a desktop app chat in the Claude app (the same link the app registers for "continue session").
+/// Opens a chat in the Claude app, through links the app registers: a desktop app chat by its own
+/// id ("continue session"); a terminal chat by its Claude Code id ("resume", which asks you first
+/// and brings the chat into the app).
 #[tauri::command]
 fn open_chat(shared: State<Shared>, id: String) -> Result<(), String> {
-    let local = shared.lock().unwrap().sessions.get(&id).and_then(|s| s.desktop.clone()).ok_or("not a desktop app chat")?;
-    let url = format!("claude://code/continue?session={}", local);
+    let desktop = shared.lock().unwrap().sessions.get(&id).ok_or("unknown chat")?.desktop.clone();
+    let url = match desktop {
+        Some(local) => format!("claude://code/continue?session={}", local),
+        None => format!("claude://resume?session={}", id),
+    };
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&url).spawn();
     #[cfg(target_os = "windows")]
@@ -642,7 +643,7 @@ pub fn run() {
                 match e.id.as_ref() {
                 "show" => expand(app.clone()),
                 "connection" => {
-                    let result = if hooks::installed() { hooks::uninstall() } else { hooks::install().map(|_| ()) };
+                    let result = if hooks::installed() { hooks::uninstall() } else { hooks::install() };
                     if let Err(err) = result {
                         eprintln!("claude-code-island: connect/disconnect failed: {}", err);
                     }
@@ -659,6 +660,23 @@ pub fn run() {
             }
             tray.build(app)?;
 
+            let (handle, usage_shared) = (app.handle().clone(), shared.clone());
+            std::thread::spawn(move || loop {
+                let result = usage::fetch();
+                {
+                    let mut inner = usage_shared.lock().unwrap();
+                    match result {
+                        Ok(u) => {
+                            inner.usage = u;
+                            inner.usage_at = now_ms();
+                            inner.usage_error.clear();
+                        }
+                        Err(e) => inner.usage_error = e,
+                    }
+                }
+                emit(&handle, &usage_shared);
+                std::thread::sleep(USAGE_EVERY);
+            });
             let handle = app.handle().clone();
             std::thread::spawn(move || serve(handle, shared));
             Ok(())

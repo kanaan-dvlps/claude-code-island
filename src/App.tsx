@@ -49,7 +49,7 @@ function ago(ms: number): string {
 
 function resetText(w: UsageWindow | undefined, weekly: boolean): string {
   if (!w?.resets_at) return "";
-  const at = new Date(w.resets_at * 1000);
+  const at = new Date(w.resets_at);
   if (weekly) return "resets " + at.toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
   const mins = Math.max(0, Math.round((at.getTime() - Date.now()) / 60000));
   return `resets in ${Math.floor(mins / 60)}h ${mins % 60}m`;
@@ -61,10 +61,10 @@ function permDetail(p: Pending): string {
   return typeof v === "string" ? v : JSON.stringify(i).slice(0, 240);
 }
 
-/** `seen`: usage has arrived before, so a missing window means it ended, not that nothing came. */
-function Ring({ label, w, weekly, seen }: { label: string; w?: UsageWindow; weekly: boolean; seen: boolean }) {
+/** `seen`: usage was read, so a missing window means none is running (nothing used yet in it). */
+function Ring({ label, w, weekly, seen }: { label: string; w?: UsageWindow | null; weekly: boolean; seen: boolean }) {
   const C = 238.76;
-  const known = typeof w?.used_percentage === "number" && (w.resets_at ?? Infinity) * 1000 > Date.now();
+  const known = typeof w?.used_percentage === "number" && (!w.resets_at || Date.parse(w.resets_at) > Date.now());
   const used = known ? Math.round(w!.used_percentage!) : 0;
   return (
     <div className="usage-card">
@@ -78,8 +78,8 @@ function Ring({ label, w, weekly, seen }: { label: string; w?: UsageWindow; week
         <div className="ring-text"><b>{known ? `${used}%` : "–"}</b><span>used</span></div>
       </div>
       <div className="usage-foot">
-        <div>{known ? `${100 - used}% left` : seen ? "window reset" : "no data yet"}</div>
-        <small>{known ? resetText(w, weekly) : seen ? "new % after a terminal chat replies" : "after a terminal chat replies"}</small>
+        <div>{known ? `${100 - used}% left` : seen ? "100% left" : "loading…"}</div>
+        <small>{known ? resetText(w ?? undefined, weekly) : seen ? "window starts with your next message" : ""}</small>
       </div>
     </div>
   );
@@ -156,7 +156,7 @@ export function Badge() {
 }
 
 export default function App() {
-  const { sessions, pending, usage, usage_at, connected, note, connect, openChat, minimize } = useIsland();
+  const { sessions, pending, usage, usage_at, usage_error, connected, note, connect, openChat, minimize } = useIsland();
   const [tab, setTab] = useState<Tab>("overview");
   const [speaking, setSpeaking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -249,9 +249,9 @@ export default function App() {
         {tab === "chats" && (
           <div className="stack">
             {sessions.map((s) => (
-              <div className={s.desktop ? "chat-row link" : "chat-row"} key={s.id}
-                title={s.desktop ? "Open in the Claude app" : "Running in a terminal"}
-                onClick={() => s.desktop && openChat(s.id)}>
+              <div className="chat-row link" key={s.id}
+                title={s.desktop ? "Open in the Claude app" : "Terminal chat: open it in the Claude app"}
+                onClick={() => openChat(s.id)}>
                 <span className={`dot ${s.status}`} />
                 <div className="chat-main"><b>{s.title}</b><small>{s.project} · {s.detail}</small></div>
                 <div className="chat-side"><span className={`doing ${s.status}`}>{s.status}</span><small>{ago(s.last)}</small></div>
@@ -265,7 +265,12 @@ export default function App() {
           <div className="usage">
             <Ring label="5-hour" w={usage.five_hour} weekly={false} seen={usage_at > 0} />
             <Ring label="Weekly" w={usage.seven_day} weekly seen={usage_at > 0} />
-            {usage_at > 0 && <small className="usage-at">updated {ago(usage_at) === "now" ? "just now" : `${ago(usage_at)} ago`} · from a terminal chat (the desktop app doesn't share usage)</small>}
+            {(usage_at > 0 || usage_error) && (
+              <small className="usage-at">
+                {usage_at > 0 && `updated ${ago(usage_at) === "now" ? "just now" : `${ago(usage_at)} ago`}`}
+                {usage_error && `${usage_at > 0 ? " · " : ""}${usage_error}`}
+              </small>
+            )}
           </div>
         )}
       </div>

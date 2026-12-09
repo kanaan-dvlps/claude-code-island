@@ -10,8 +10,8 @@ Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 |---|---|
 | **Overview** | Up to 3 lines in plain words on what all your chats are doing, plus each agent in 2-3 words. "Read aloud" speaks the summary. |
 | **Needs you** | Everything a chat is waiting on you for, stacked, with the chat title: tool permissions (Allow / Deny / In terminal) and questions (click an option or type your own answer). While the widget runs, each chat is told to ask its questions with `AskUserQuestion`, so they land here instead of only in the chat. |
-| **Chats** | Every chat active in the last 24 hours, with a live status: working, waiting, idle. |
-| **Usage** | Two rings: 5-hour and weekly limit, % used, % left, reset time. |
+| **Chats** | Every chat active in the last 24 hours (rebuilt from Claude Code's own transcripts when the app starts), with a live status: working, waiting, idle. Click one to open it in the Claude app; a terminal chat is brought into the app (it asks first). |
+| **Usage** | Two rings: 5-hour and weekly limit, % used, % left, reset time. Read every 60 s from the same endpoint Claude Code's `/usage` uses, with your Claude Code login (macOS Keychain, or `~/.claude/.credentials.json`). That endpoint is not a documented API. |
 
 Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show widget / Connect or Disconnect (always shows what a click will do) / Quit.
 
@@ -20,9 +20,7 @@ Minimize (the `–` button) hides the widget and leaves a badge with the number 
 The app runs a tiny HTTP server on `127.0.0.1:47821`. Clicking **Connect** adds [Claude Code hooks](https://code.claude.com/docs/en/hooks) to `~/.claude/settings.json` (a backup is saved as `settings.json.bak-claude-code-island`):
 
 - `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SessionEnd` → `POST /hook` (chat status)
-- `PermissionRequest` → `POST /permission` (waits for your click, up to 5 minutes)
-- `PreToolUse` on `AskUserQuestion` → `POST /question` (waits for your answer)
-- `statusLine` → `curl … /statusline` every 30 s (`refreshInterval`) (5h / weekly usage from `rate_limits`). Usage comes only from Claude Code chats running in a terminal: the desktop app does not run your statusLine.
+- `PermissionRequest` → `POST /permission`, for tool permissions and `AskUserQuestion` questions. It does not hold back Claude Code's own prompt: answer in the chat or in the widget, whichever comes first, and the other side clears.
 
 They are plain `http` hooks. When the app is not running the request fails, and Claude Code carries on as normal with its own prompts. **In terminal** hands a prompt back to Claude Code's normal dialog.
 
@@ -30,10 +28,9 @@ Requests that carry a browser `Origin` header are refused, so web pages can't po
 
 ### Notes
 
-- Usage only exists on claude.ai Pro / Max plans, and shows after the first reply in a session.
-- If you already have a `statusLine`, Connect leaves it alone. Add this to your script to feed the usage rings: pipe its stdin JSON to `curl -s --max-time 2 --data-binary @- http://127.0.0.1:47821/statusline`. Set `"refreshInterval": 30` on it to keep the rings live.
+- Usage only exists on claude.ai Pro / Max plans. A ring with no window running shows 100% left until your next message starts one.
 - The Overview summary is built from chat statuses on your machine. No AI call, no tokens.
-- Nothing leaves your machine.
+- The only request that leaves your machine is the usage read, to `api.anthropic.com` with your own Claude Code login. The token is passed to `curl` on stdin, never on a command line.
 
 ## Run it
 
@@ -58,7 +55,7 @@ Tagged releases (`v*`) are built for all three platforms by GitHub Actions, as a
 
 ## Uninstall the hooks
 
-Tray icon → **Disconnect from Claude Code** (the same item reads **Connect to Claude Code** while disconnected). It removes only this app's entries from `~/.claude/settings.json` (and its `statusLine`, if Connect added it) and keeps everything else.
+Tray icon → **Disconnect from Claude Code** (the same item reads **Connect to Claude Code** while disconnected). It removes only this app's entries from `~/.claude/settings.json` (and the `statusLine` older versions added) and keeps everything else.
 
 ## Status
 

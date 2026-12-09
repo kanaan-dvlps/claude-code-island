@@ -6,8 +6,9 @@ export type Status = "working" | "waiting" | "idle";
 export interface Session { id: string; title: string; project: string; status: Status; detail: string; last: number; desktop: string | null }
 export interface Question { question: string; header?: string; multiSelect?: boolean; options: { label: string; description?: string }[] }
 export interface Pending { id: number; session_id: string; chat: string; kind: "permission" | "question"; tool: string; input: Record<string, unknown>; created: number }
-export interface UsageWindow { used_percentage?: number; resets_at?: number }
-export interface Snapshot { sessions: Session[]; pending: Pending[]; usage: { five_hour?: UsageWindow; seven_day?: UsageWindow }; usage_at: number }
+/** resets_at: an ISO time from the usage endpoint. */
+export interface UsageWindow { used_percentage?: number; resets_at?: string }
+export interface Snapshot { sessions: Session[]; pending: Pending[]; usage: { five_hour?: UsageWindow | null; seven_day?: UsageWindow | null }; usage_at: number; usage_error: string }
 
 /**
  * This window's mirror of the one store in the Rust process. The Rust side pushes every change
@@ -30,12 +31,13 @@ export const useIsland = create<Island>()((set) => ({
   pending: [],
   usage: {},
   usage_at: 0,
+  usage_error: "",
   connected: true,
   note: "",
   now: Date.now(),
   answer: (id, decision, answers) => { invoke("answer", { id, decision, answers }).catch(() => {}); },
   connect: () => {
-    invoke<string>("connect").then((note) => set({ note })).catch((e) => set({ note: String(e) }));
+    invoke("connect").then(() => set({ note: "" })).catch((e) => set({ note: String(e) }));
   },
   openChat: (id) => { invoke("open_chat", { id }).catch(() => {}); },
   minimize: () => { invoke("minimize").catch(() => {}); },

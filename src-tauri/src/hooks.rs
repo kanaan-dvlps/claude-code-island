@@ -63,40 +63,35 @@ pub fn installed() -> bool {
     })
 }
 
-/// Connected with an older version's hooks (the blocking /question one)? Reconnecting replaces them.
+/// Connected with an older version's setup (the blocking /question hook, or the statusLine usage
+/// feed)? Reconnecting replaces it.
 pub fn outdated() -> bool {
     read_settings().map_or(false, |s| {
-        s["hooks"].to_string().contains(&format!("{}/question", base_url()))
-            || (s["statusLine"]["command"] == statusline_command() && s["statusLine"].get("refreshInterval").is_none())
+        s["hooks"].to_string().contains(&format!("{}/question", base_url())) || s["statusLine"]["command"] == statusline_command()
     })
 }
 
-/// Returns a note for the user, e.g. when an existing statusLine was left alone.
-pub fn install() -> Result<String, String> {
+pub fn install() -> Result<(), String> {
     let mut settings = read_settings()?;
     if !settings.is_object() {
         return Err("settings.json is not a JSON object".into());
     }
     // Start from none of ours, so entries from an older version (like a blocking one) go away.
-    strip_hooks(&mut settings);
+    strip_ours(&mut settings);
     for (event, matcher, endpoint, timeout) in HOOKS {
         let mut list = settings["hooks"][*event].as_array().cloned().unwrap_or_default();
         let url = format!("{}{}", base_url(), endpoint);
         list.push(json!({"matcher": matcher, "hooks": [{"type": "http", "url": url, "timeout": timeout}]}));
         settings["hooks"][*event] = Value::Array(list);
     }
-    // refreshInterval: open terminal chats re-send usage every 30s, not only after a reply.
-    let note = if settings.get("statusLine").is_none() || settings["statusLine"]["command"] == statusline_command() {
-        settings["statusLine"] = json!({"type": "command", "command": statusline_command(), "refreshInterval": 30});
-        String::new()
-    } else {
-        "You already have a statusLine, so it was left alone. Usage % needs it to POST its input to /statusline (see README).".into()
-    };
-    write_settings(&settings)?;
-    Ok(note)
+    write_settings(&settings)
 }
 
-fn strip_hooks(settings: &mut Value) {
+/// Removes this app's hooks, and the statusLine older versions added to feed usage.
+fn strip_ours(settings: &mut Value) {
+    if settings["statusLine"]["command"] == statusline_command() {
+        settings.as_object_mut().map(|o| o.remove("statusLine"));
+    }
     if let Some(events) = settings["hooks"].as_object_mut() {
         for list in events.values_mut() {
             if let Some(arr) = list.as_array_mut() {
@@ -109,10 +104,7 @@ fn strip_hooks(settings: &mut Value) {
 
 pub fn uninstall() -> Result<(), String> {
     let mut settings = read_settings()?;
-    strip_hooks(&mut settings);
-    if settings["statusLine"]["command"] == statusline_command() {
-        settings.as_object_mut().map(|o| o.remove("statusLine"));
-    }
+    strip_ours(&mut settings);
     write_settings(&settings)
 }
 
@@ -138,8 +130,7 @@ mod tests {
         assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
         assert!(!s.to_string().contains("/question"));
-        assert_eq!(s["statusLine"]["command"], statusline_command());
-        assert_eq!(s["statusLine"]["refreshInterval"], 30);
+        assert!(s.get("statusLine").is_none());
 
         uninstall().unwrap();
         let s = read_settings().unwrap();
