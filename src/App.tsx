@@ -4,6 +4,11 @@ import { useIsland, type Pending, type Question, type Session, type UsageWindow 
 import "./App.css";
 
 type Tab = "overview" | "perms" | "chats" | "usage";
+/** Where a chat runs: the Claude app (it has a desktop link) or a terminal. */
+type Source = "app" | "terminal";
+const sourceOf = (s: Session): Source => (s.desktop ? "app" : "terminal");
+/** Card width plus the side tabs column. */
+const WIDTH = 412;
 
 const TOOL_WORDS: Record<string, string> = {
   Bash: "running commands", Edit: "editing files", MultiEdit: "editing files", Write: "writing files",
@@ -156,8 +161,17 @@ export function Badge() {
 }
 
 export default function App() {
-  const { sessions, pending, usage, usage_at, usage_error, connected, note, connect, openChat, minimize } = useIsland();
+  const { sessions: all, pending: allPending, usage, usage_at, usage_error, connected, note, connect, openChat, minimize } = useIsland();
   const [tab, setTab] = useState<Tab>("overview");
+  const [src, setSrc] = useState<Source>("app");
+  // Animations run only after a click, not on the first paint.
+  const [moved, setMoved] = useState({ tab: false, src: false });
+  const pendingIn = (x: Source) => allPending.filter((p) => {
+    const s = all.find((c) => c.id === p.session_id);
+    return (s ? sourceOf(s) : "terminal") === x;
+  });
+  const sessions = all.filter((s) => sourceOf(s) === src);
+  const pending = pendingIn(src);
   const [speaking, setSpeaking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
@@ -166,7 +180,7 @@ export default function App() {
     const el = root.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      getCurrentWindow().setSize(new LogicalSize(380, Math.ceil(el.getBoundingClientRect().height))).catch(() => {});
+      getCurrentWindow().setSize(new LogicalSize(WIDTH, Math.ceil(el.getBoundingClientRect().height))).catch(() => {});
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -191,8 +205,36 @@ export default function App() {
     { id: "usage", label: "Usage" },
   ];
 
+  const tabIndex = tabs.findIndex((t) => t.id === tab);
+  const sides: { id: Source; label: string; title: string }[] = [
+    { id: "terminal", label: "</>", title: "Chats in a terminal" },
+    { id: "app", label: "Claude Code", title: "Chats in the Claude app" },
+  ];
+
   return (
-    <div className="widget" ref={root}>
+    <div className="shell" ref={root}>
+    <div className="side" role="tablist" aria-orientation="vertical">
+      {sides.map((d) => {
+        const waiting = pendingIn(d.id).length;
+        return (
+          <button key={d.id} role="tab" aria-selected={src === d.id} aria-label={d.title} title={d.title}
+            className={`side-tab ${d.id}${src === d.id ? " on" : ""}`}
+            onClick={() => { if (src !== d.id) { setSrc(d.id); setMoved((m) => ({ ...m, src: true })); } }}>
+            <span className="water" aria-hidden="true">
+              <span className="fill">
+                <svg key={src === d.id && moved.src ? src : "still"} className={src === d.id && moved.src ? "wave run" : "wave"}
+                  width="128" height="6" viewBox="0 0 128 6" aria-hidden="true">
+                  <path d="M0 6V3C8 0 8 0 16 3S24 6 32 3 40 0 48 3 56 6 64 3 72 0 80 3 88 6 96 3 104 0 112 3 120 6 128 3V6Z" />
+                </svg>
+              </span>
+            </span>
+            <span className="side-label">{d.label}</span>
+            {waiting > 0 && <span className="side-count">{waiting}</span>}
+          </button>
+        );
+      })}
+    </div>
+    <div className="widget">
       <div className="head" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>
           <span className="logo" /><b>Claude Code</b><span className="muted">{sessions.filter((s) => s.status !== "idle").length} active</span>
@@ -203,8 +245,12 @@ export default function App() {
       </div>
 
       <div className="tabs" role="tablist">
+        <div className="blob" aria-hidden="true" style={{ transform: `translateX(calc(${tabIndex} * (100% + 4px)))` }}>
+          <div key={tab} className={moved.tab ? "blob-in liq" : "blob-in"}><span className="ripple" /></div>
+        </div>
         {tabs.map((t) => (
-          <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "tab on" : "tab"} onClick={() => setTab(t.id)}>
+          <button key={t.id} role="tab" aria-selected={tab === t.id} className={tab === t.id ? "tab on" : "tab"}
+            onClick={() => { if (tab !== t.id) { setTab(t.id); setMoved((m) => ({ ...m, tab: true })); } }}>
             {t.label}
             {!!t.count && <span className={t.id === "perms" ? "count hot" : "count"}>{t.count}</span>}
           </button>
@@ -274,6 +320,7 @@ export default function App() {
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }

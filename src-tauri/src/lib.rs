@@ -580,7 +580,7 @@ fn place_windows(app: &AppHandle) {
     let scale = monitor.scale_factor();
     let size = monitor.size().to_logical::<f64>(scale);
     let pos = monitor.position().to_logical::<f64>(scale);
-    let _ = main.set_position(LogicalPosition::new(pos.x + size.width - 380.0 - 16.0, pos.y + 40.0));
+    let _ = main.set_position(LogicalPosition::new(pos.x + size.width - 412.0 - 16.0, pos.y + 40.0));
     if let Some(badge) = app.get_webview_window("badge") {
         // macOS: sit just right of the camera notch, inside the menu bar. Elsewhere: top centre.
         let (x, y) = if cfg!(target_os = "macos") {
@@ -655,6 +655,12 @@ pub fn run() {
                 _ => {}
                 }
             });
+            // macOS: a mono template critter that follows the menu bar's light/dark look.
+            #[cfg(target_os = "macos")]
+            {
+                tray = tray.icon_templated(tauri::include_image!("icons/tray.png"));
+            }
+            #[cfg(not(target_os = "macos"))]
             if let Some(icon) = app.default_window_icon() {
                 tray = tray.icon(icon.clone());
             }

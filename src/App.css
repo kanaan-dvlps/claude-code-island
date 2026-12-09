@@ -21,13 +21,14 @@ button { font-family: inherit; cursor: pointer; }
 .muted { font-size: 11px; color: var(--muted); }
 .icon-btn { width: 30px; height: 30px; border-radius: 8px; border: 0; background: #23252b; color: #c9ced6; display: flex; align-items: center; justify-content: center; }
 
-.tabs { display: flex; gap: 4px; margin: 0 14px; padding: 4px; background: #202227; border-radius: 10px; }
-.tab { flex: 1 1 auto; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; font-size: 11.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; background: transparent; color: var(--muted); }
-.tab.on { background: #33363e; color: #fff; }
+.tabs { position: relative; display: flex; gap: 4px; margin: 0 14px; padding: 4px; background: #202227; border-radius: 10px; }
+.tab { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; height: 30px; padding: 0 4px; border: 0; border-radius: 7px; font-size: 11.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 4px; background: transparent; color: var(--muted); transition: color .3s ease .12s; }
+.tab.on { color: #1a1205; }
+.tab.on .count { background: rgba(26,18,5,.18); color: #1a1205; }
 .count { min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: #3a3d45; color: #dfe3ea; font-size: 10px; line-height: 16px; }
 .count.hot { background: var(--accent); color: #1a1205; }
 
-.body { padding: 12px 14px 14px; max-height: 560px; overflow-y: auto; }
+.body { padding: 12px 14px 14px; max-height: 280px; overflow-y: auto; }
 .stack { display: flex; flex-direction: column; gap: 8px; }
 .empty { padding: 28px 0; text-align: center; font-size: 13px; color: var(--muted); }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; margin-bottom: 10px; border-radius: 12px; background: rgba(232,135,91,.12); font-size: 12px; }
@@ -80,3 +81,30 @@ button { font-family: inherit; cursor: pointer; }
 .chat-row.link { cursor: pointer; }
 .chat-row.link:hover { background: rgba(255,255,255,.05); }
 .usage-at { grid-column: 1 / -1; text-align: center; color: rgba(223,227,234,.55); font-size: 11px; }
+
+/* Side tabs: pick which chats the card shows. Water fills the picked one. */
+.shell { display: flex; align-items: flex-start; width: 412px; }
+.side { display: flex; flex-direction: column; gap: 6px; width: 32px; padding-top: 58px; flex: none; }
+.side-tab { position: relative; width: 32px; padding: 0; border: 1px solid rgba(255,255,255,.09); border-right: 0; border-radius: 10px 0 0 10px; background: var(--bg); color: var(--muted); font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; transition: color .3s ease .2s, border-color .3s ease; }
+.side-tab.terminal { height: 36px; font-family: ui-monospace, "JetBrains Mono", Menlo, monospace; }
+.side-tab.app { height: 112px; }
+.side-tab.on { color: #1a1205; border-color: var(--accent); }
+.side-label { position: relative; letter-spacing: .02em; }
+.side-tab.app .side-label { writing-mode: vertical-rl; transform: rotate(180deg); }
+.water { position: absolute; inset: 0; border-radius: 9px 0 0 9px; overflow: hidden; pointer-events: none; }
+.fill { position: absolute; inset: 0; background: var(--accent); transform: translateY(110%); transition: transform .65s cubic-bezier(.45,0,.2,1); will-change: transform; }
+.side-tab.on .fill { transform: translateY(0); }
+.wave { position: absolute; left: 0; top: -5px; display: block; fill: var(--accent); }
+.wave.run { animation: wave .7s linear 1; }
+@keyframes wave { to { transform: translateX(-50%); } }
+.side-count { position: absolute; top: -5px; left: -3px; min-width: 15px; height: 15px; border-radius: 8px; background: var(--waiting); color: #1a1205; font-size: 9.5px; line-height: 15px; text-align: center; }
+
+/* Top tabs: one orange blob slides under the picked tab and wobbles like a drop. */
+.blob { position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 20px) / 4); transition: transform .5s cubic-bezier(.55,-0.1,.25,1.2); will-change: transform; pointer-events: none; }
+.blob-in { position: relative; width: 100%; height: 100%; border-radius: 7px; background: var(--accent); overflow: hidden; }
+.ripple { position: absolute; left: 50%; top: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; background: #fff; opacity: 0; }
+.liq { animation: liquid .62s cubic-bezier(.3,.7,.4,1); }
+.liq .ripple { animation: ripple .6s ease-out; }
+@keyframes liquid { 28% { transform: scale(1.42,.8); } 55% { transform: scale(.93,1.07); } 78% { transform: scale(1.03,.98); } }
+@keyframes ripple { from { transform: scale(0); opacity: .45; } to { transform: scale(2.6); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .liq, .liq .ripple, .wave.run { animation: none; } .blob, .fill { transition: none; } }
