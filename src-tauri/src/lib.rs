@@ -11,7 +11,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, LogicalPosition, Manager, State};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State};
 
 pub const PORT: u16 = 47821;
 /// How long a permission/question waits for a click before Claude Code falls back to its own prompt.
@@ -797,11 +797,22 @@ fn minimize(app: AppHandle) {
     }
 }
 
+/// Size the window to the card. macOS keeps a window's bottom edge when it resizes, so a taller
+/// card would push the top (and the minimize button) off the screen: put it back in its corner.
+#[tauri::command]
+fn fit(app: AppHandle, height: f64) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_size(LogicalSize::new(412.0, height));
+    }
+    place_windows(&app);
+}
+
 #[tauri::command]
 fn expand(app: AppHandle) {
     if let Some(b) = app.get_webview_window("badge") {
         let _ = b.hide();
     }
+    place_windows(&app);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.set_focus();
@@ -883,6 +894,7 @@ pub fn run() {
             answer,
             minimize,
             expand,
+            fit,
             hooks_installed,
             connect,
             disconnect,
