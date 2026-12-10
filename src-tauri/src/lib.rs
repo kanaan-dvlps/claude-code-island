@@ -9,8 +9,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State};
 
 pub const PORT: u16 = 47821;
@@ -884,7 +885,7 @@ pub fn run() {
     let accounts = accounts::discover();
     let sessions = recent_chats(&accounts).into_iter().map(|s| (s.id.clone(), s)).collect();
     let shared: Shared = Arc::new(Mutex::new(Inner { sessions, accounts, ..Default::default() }));
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None));
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
     builder
@@ -924,9 +925,21 @@ pub fn run() {
 
             let show = MenuItem::with_id(app, "show", "Show widget", true, None::<&str>)?;
             let connection = MenuItem::with_id(app, "connection", tray_label(is_connected()), true, None::<&str>)?;
+            // Hooks fail while the app is closed, so it starts at login unless the user turned that off.
+            // The marker file remembers that the first-run default was already applied.
+            let login = app.autolaunch();
+            if let Ok(dir) = app.path().app_config_dir() {
+                let marker = dir.join("start-at-login-set");
+                if !marker.exists() && login.enable().is_ok() {
+                    let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&marker, ""));
+                }
+            }
+            let at_login = login.is_enabled().unwrap_or(false);
+            let start = CheckMenuItem::with_id(app, "login", "Start at login", true, at_login, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &connection, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &connection, &start, &quit])?;
             app.manage(connection);
+            app.manage(start);
             let mut tray = TrayIconBuilder::new().menu(&menu).on_menu_event(|app, e| {
                 if std::env::var_os("CCI_DEBUG").is_some() {
                     eprintln!("[cci] tray click {}", e.id.as_ref());
@@ -941,6 +954,16 @@ pub fn run() {
                     sync_connection(app);
                     // Show the result right away in the widget too.
                     expand(app.clone());
+                }
+                "login" => {
+                    let login = app.autolaunch();
+                    let result = if login.is_enabled().unwrap_or(false) { login.disable() } else { login.enable() };
+                    if let Err(err) = result {
+                        eprintln!("claude-code-island: start at login: {}", err);
+                    }
+                    if let Some(item) = app.try_state::<CheckMenuItem<tauri::Wry>>() {
+                        let _ = item.set_checked(login.is_enabled().unwrap_or(false));
+                    }
                 }
                 "quit" => app.exit(0),
                 _ => {}

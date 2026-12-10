@@ -50,7 +50,7 @@ The builds are not signed with a paid certificate yet, so the first launch needs
 - **macOS** shows "can't be opened" or "is damaged": open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. If that button isn't there, run `xattr -dr com.apple.quarantine "/Applications/Claude Island.app"` once in Terminal.
 - **Windows** SmartScreen: click **More info → Run anyway**.
 
-After that, open it like any other app. It runs from the menu bar / tray; quitting it there stops it until you open it again.
+After that, open it like any other app. It runs from the menu bar / tray and starts again at login; turn that off with **Start at login** in the tray menu. While it is closed, Claude Code shows a "connection refused" note for its hooks; that note is harmless.
 
 ## Run it
 
