@@ -281,6 +281,17 @@ export default function App() {
   });
   const sessions = all.filter((s) => sourceOf(s) === src);
   const pending = pendingIn(src);
+  // A new question or permission brings its card into view: its account, its side tab, Needs you.
+  const newest = allPending.reduce((m, p) => Math.max(m, p.id), 0);
+  const seen = useRef(newest);
+  useEffect(() => {
+    if (newest <= seen.current) return;
+    seen.current = newest;
+    const p = allPending.find((x) => x.id === newest);
+    const s = p && everyChat.find((c) => c.id === p.session_id);
+    if (s) { setAcctId(s.account); setSrc(sourceOf(s)); }
+    setTab("perms");
+  }, [newest]);
   const [speaking, setSpeaking] = useState(false);
   const root = useRef<HTMLDivElement>(null);
 
