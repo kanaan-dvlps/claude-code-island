@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { useIsland, type Account, type Pending, type Question, type Session, type UsageWindow } from "./store";
+import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 
 type Tab = "overview" | "perms" | "chats" | "usage";
@@ -8,7 +8,6 @@ type Tab = "overview" | "perms" | "chats" | "usage";
 type Source = "app" | "terminal" | "cloud" | "web";
 const sourceOf = (s: Session): Source => s.remote || (s.desktop ? "app" : "terminal");
 /** Card width plus the side tabs column. */
-const WIDTH = 412;
 
 const TOOL_WORDS: Record<string, string> = {
   Bash: "running commands", Edit: "editing files", MultiEdit: "editing files", Write: "writing files",
@@ -290,7 +289,7 @@ export default function App() {
     const el = root.current;
     if (!el) return;
     const ro = new ResizeObserver(() => {
-      getCurrentWindow().setSize(new LogicalSize(WIDTH, Math.ceil(el.getBoundingClientRect().height))).catch(() => {});
+      invoke("fit", { height: Math.ceil(el.getBoundingClientRect().height) }).catch(() => {});
     });
     ro.observe(el);
     return () => ro.disconnect();
