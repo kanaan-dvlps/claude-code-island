@@ -35,6 +35,23 @@ Requests that carry a browser `Origin` header are refused, so web pages can't po
 - The Overview summary is built from chat statuses on your machine. No AI call, no tokens.
 - Requests that leave your machine, every 60 s per account: usage and the cloud session list, to `api.anthropic.com` with that account's own Claude Code login (passed to `curl` on stdin, never on a command line); and, for accounts signed in to claude.ai in the widget, the chat list, read by claude.ai's own page inside its window. Both APIs are undocumented and can change.
 
+## Install
+
+Download the installer for your OS from [Releases](https://github.com/kanaan-dvlps/claude-code-island/releases). Each one puts the app where your OS lists apps:
+
+| OS | File | Where the app shows up |
+|---|---|---|
+| macOS (Apple Silicon and Intel) | `…_universal.dmg` | Open it and drag **Claude Code Island** onto **Applications**. Then it's in Launchpad, Spotlight and Finder → Applications. |
+| Windows | `…_x64-setup.exe` (or `.msi`) | Installs for your user and adds it to the Start menu. |
+| Linux (Debian/Ubuntu, Fedora) | `…_amd64.deb` / `….x86_64.rpm` | Adds it to your app menu. The `.AppImage` runs without installing and is not added to the menu. |
+
+The builds are not signed with a paid certificate yet, so the first launch needs one extra step:
+
+- **macOS** shows "can't be opened" or "is damaged": open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. If that button isn't there, run `xattr -dr com.apple.quarantine "/Applications/Claude Code Island.app"` once in Terminal.
+- **Windows** SmartScreen: click **More info → Run anyway**.
+
+After that, open it like any other app. It runs from the menu bar / tray; quitting it there stops it until you open it again.
+
 ## Run it
 
 Needs [Node 20+](https://nodejs.org) and [Rust](https://rustup.rs), plus the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
