@@ -1,6 +1,6 @@
 [package]
 name = "claude-code-island"
-version = "0.2.1"
+version = "0.2.2"
 description = "Always-on-top Claude Code tracker widget"
 authors = ["Kanaan Bahmani"]
 edition = "2024"
