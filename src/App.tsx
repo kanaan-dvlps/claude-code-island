@@ -251,7 +251,7 @@ export function Badge() {
   const pending = useIsland((s) => s.pending.length);
   const expand = useIsland((s) => s.expand);
   return (
-    <button className="badge" aria-label="Open Claude Code Island" onClick={expand}>
+    <button className="badge" aria-label="Open Claude Island" onClick={expand}>
       <span className="badge-dot" />{pending > 0 ? pending : ""}
     </button>
   );

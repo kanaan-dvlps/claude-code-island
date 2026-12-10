@@ -1,4 +1,4 @@
-# Claude Code Island
+# Claude Island
 
 A small always-on-top widget for [Claude Code](https://code.claude.com). See every active chat, answer permission prompts and questions without switching windows, and keep an eye on your 5-hour and weekly limits. Minimize it and it shrinks into a badge next to the camera notch.
 
@@ -41,13 +41,13 @@ Download the installer for your OS from [Releases](https://github.com/kanaan-dvl
 
 | OS | File | Where the app shows up |
 |---|---|---|
-| macOS (Apple Silicon and Intel) | `…_universal.dmg` | Open it and drag **Claude Code Island** onto **Applications**. Then it's in Launchpad, Spotlight and Finder → Applications. |
+| macOS (Apple Silicon and Intel) | `…_universal.dmg` | Open it and drag **Claude Island** onto **Applications**. Then it's in Launchpad, Spotlight and Finder → Applications. |
 | Windows | `…_x64-setup.exe` (or `.msi`) | Installs for your user and adds it to the Start menu. |
 | Linux (Debian/Ubuntu, Fedora) | `…_amd64.deb` / `….x86_64.rpm` | Adds it to your app menu. The `.AppImage` runs without installing and is not added to the menu. |
 
 The builds are not signed with a paid certificate yet, so the first launch needs one extra step:
 
-- **macOS** shows "can't be opened" or "is damaged": open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. If that button isn't there, run `xattr -dr com.apple.quarantine "/Applications/Claude Code Island.app"` once in Terminal.
+- **macOS** shows "can't be opened" or "is damaged": open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. If that button isn't there, run `xattr -dr com.apple.quarantine "/Applications/Claude Island.app"` once in Terminal.
 - **Windows** SmartScreen: click **More info → Run anyway**.
 
 After that, open it like any other app. It runs from the menu bar / tray; quitting it there stops it until you open it again.
