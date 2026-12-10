@@ -30,7 +30,7 @@ An always-on-top desktop widget (Tauri 2 + React) that gives one place for **sta
 - **Web tab, not signed in**: banner "Sign in to claude.ai as {account} to see its web chats." + Sign in button. Error notes for web / cloud errors under the banner.
 - **Usage tab**: two rings, % used, % left, reset time. If the account has no Claude Code login, a message instead of rings.
 - **Badge window**: 64×28 pill with the waiting count, shown when minimized; click restores.
-- **Tray**: Show widget / Connect or Disconnect (label always says what a click does) / Quit. Tray icon is a mono critter (`icons/tray.png`, templated on macOS).
+- **Tray**: Show widget / Connect or Disconnect (label always says what a click does) / Start at login (checkmark, on after first run; tauri-plugin-autostart LaunchAgent on macOS) / Quit. Tray icon is a mono critter (`icons/tray.png`, templated on macOS).
 - App icon: Claude critter (`src-tauri/icons/*`, generated with `npx tauri icon icon-source.png`).
 - Open design item (not coded): artifact comment asked that "N chats hidden · idle more than 24h" sit in the header/notch, not at the bottom of the scroll. Interpretation (screen notch vs widget header) not confirmed by the owner.
 
