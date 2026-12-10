@@ -966,7 +966,10 @@ pub fn run() {
             }
 
             let (handle, usage_shared) = (app.handle().clone(), shared.clone());
-            std::thread::spawn(move || loop {
+            std::thread::spawn(move || {
+            // Per account after a rate limit: (no usage read before this time in ms, last wait in ms).
+            let mut backoff: HashMap<String, (u64, u64)> = HashMap::new();
+            loop {
                 // Pick up logins added since (Add account), and keep their hooks in step.
                 let found = accounts::discover();
                 if is_connected() {
@@ -978,6 +981,7 @@ pub fn run() {
                 }
                 let reads: Vec<(String, Result<Value, String>)> = found
                     .iter()
+                    .filter(|a| backoff.get(&a.id).map_or(true, |(until, _)| now_ms() >= *until))
                     .filter_map(|a| a.dir.as_deref().map(|d| (a.id.clone(), usage::fetch(d))))
                     .collect();
                 let clouds: Vec<(String, Result<Vec<Value>, String>)> = found
@@ -996,6 +1000,15 @@ pub fn run() {
                         }
                     }
                     for (id, result) in reads {
+                        // Rate limited: wait 2, 4, 8, then 15 min between tries instead of every minute.
+                        let limited = result.as_ref().err().map_or(false, |e| e.to_lowercase().contains("rate limit"));
+                        if limited {
+                            let wait = backoff.get(&id).map_or(120_000, |(_, w)| (w * 2).min(900_000));
+                            backoff.insert(id.clone(), (now_ms() + wait, wait));
+                        } else {
+                            backoff.remove(&id);
+                        }
+                        let wait_min = backoff.get(&id).map_or(0, |(_, w)| w / 60_000);
                         let u = inner.usage.entry(id).or_default();
                         match result {
                             Ok(v) => {
@@ -1003,6 +1016,7 @@ pub fn run() {
                                 u.usage_at = now_ms();
                                 u.usage_error.clear();
                             }
+                            Err(_) if limited => u.usage_error = format!("usage: rate limited, trying again in {} min", wait_min),
                             Err(e) => u.usage_error = e,
                         }
                     }
@@ -1014,6 +1028,7 @@ pub fn run() {
                     }
                 }
                 std::thread::sleep(USAGE_EVERY);
+            }
             });
             let handle = app.handle().clone();
             std::thread::spawn(move || serve(handle, shared));
