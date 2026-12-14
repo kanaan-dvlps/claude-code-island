@@ -289,6 +289,8 @@ export default function App() {
   useEffect(() => {
     if (newest <= seen.current) return;
     seen.current = newest;
+    // Already answering one: stay; the new one's side tab and account show its count.
+    if (tab === "perms" && pending.length > 0) return;
     const p = allPending.find((x) => x.id === newest);
     const s = p && everyChat.find((c) => c.id === p.session_id);
     if (s) { setAcctId(s.account); setSrc(sourceOf(s)); }
