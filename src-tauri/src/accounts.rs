@@ -69,21 +69,102 @@ fn keychain_service(dir: &Path) -> String {
     format!("Claude Code-credentials-{}", hash)
 }
 
+/// The token, when it has not expired (a minute of slack).
 fn token_from(text: &str) -> Option<String> {
     let v: Value = serde_json::from_str(text.trim()).ok()?;
-    v["claudeAiOauth"]["accessToken"].as_str().map(str::to_string)
+    let oauth = &v["claudeAiOauth"];
+    let expires = oauth["expiresAt"].as_u64().unwrap_or(u64::MAX);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    oauth["accessToken"].as_str().filter(|_| expires > now + 60_000).map(str::to_string)
 }
 
-/// The account's login: the macOS Keychain, else `<dir>/.credentials.json`. Read on every use, so
-/// a token Claude Code refreshed is picked up.
-pub fn token(dir: &Path) -> Option<String> {
+/// The login Claude Code saved: the macOS Keychain, else `<dir>/.credentials.json`. Read on every
+/// use, so a token Claude Code refreshed is picked up.
+fn saved_login(dir: &Path) -> Option<String> {
     #[cfg(target_os = "macos")]
     if let Ok(out) = Command::new("security").args(["find-generic-password", "-s", &keychain_service(dir), "-w"]).output() {
-        if let Some(t) = out.status.success().then(|| token_from(&String::from_utf8_lossy(&out.stdout))).flatten() {
-            return Some(t);
+        if out.status.success() {
+            return Some(String::from_utf8_lossy(&out.stdout).into_owned());
         }
     }
-    token_from(&std::fs::read_to_string(dir.join(".credentials.json")).ok()?)
+    std::fs::read_to_string(dir.join(".credentials.json")).ok()
+}
+
+/// The account's token. The Claude app keeps a login of its own, so the one Claude Code saved here
+/// can be days old; the usage endpoint answers an expired token with 429 "Rate limited", not 401.
+/// An expired token is refreshed by Claude Code itself (`claude -p /usage`, a local command, no
+/// model call), at most every 10 minutes per account.
+pub fn token(dir: &Path) -> Result<String, String> {
+    let saved = saved_login(dir).ok_or("no Claude Code login found (run `claude` and log in)")?;
+    if let Some(t) = token_from(&saved) {
+        return Ok(t);
+    }
+    static TRIED: std::sync::Mutex<Vec<(PathBuf, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    {
+        let mut tried = TRIED.lock().unwrap();
+        tried.retain(|(_, at)| at.elapsed() < std::time::Duration::from_secs(600));
+        if tried.iter().any(|(d, _)| d == dir) {
+            return Err("login expired, refreshing again soon (or run `claude` once)".into());
+        }
+        tried.push((dir.to_path_buf(), std::time::Instant::now()));
+    }
+    refresh(dir);
+    saved_login(dir)
+        .and_then(|s| token_from(&s))
+        .ok_or_else(|| "login expired and Claude Code could not refresh it (run `claude` once)".into())
+}
+
+/// Let Claude Code refresh this folder's login. Waits at most 30 s. True when it ran and finished.
+fn refresh(dir: &Path) -> bool {
+    let home = dirs::home_dir().unwrap_or_default();
+    let exe = format!("claude{}", std::env::consts::EXE_SUFFIX);
+    // An app started at login has no shell PATH, so look where the installers put it first.
+    let claude = [home.join(".local/bin"), home.join(".claude/local"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()]
+        .into_iter()
+        .map(|d| d.join(&exe))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| exe.into());
+    let mut cmd = Command::new(claude);
+    cmd.args(["-p", "/usage", "--no-session-persistence"])
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if Some(dir) == default_dir().as_deref() {
+        cmd.env_remove("CLAUDE_CONFIG_DIR");
+    } else {
+        cmd.env("CLAUDE_CONFIG_DIR", dir);
+    }
+    let Ok(mut child) = cmd.spawn() else { return false };
+    for _ in 0..60 {
+        match child.try_wait() {
+            Ok(None) => {}
+            done => return done.map_or(false, |s| s.is_some_and(|s| s.success())),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn expired_token_is_not_used() {
+        let at = |ms: u64| format!(r#"{{"claudeAiOauth":{{"accessToken":"t","expiresAt":{}}}}}"#, ms);
+        assert_eq!(super::token_from(&at(1)), None);
+        assert_eq!(super::token_from(&at(u64::MAX / 2)).as_deref(), Some("t"));
+    }
+
+    /// Runs the real `claude` the way an app started at login would: no shell PATH.
+    /// `cargo test -- --ignored refresh_without_shell_path`
+    #[test]
+    #[ignore]
+    fn refresh_without_shell_path() {
+        unsafe { std::env::set_var("PATH", "/usr/bin:/bin") };
+        assert!(super::refresh(&super::default_dir().unwrap()));
+    }
 }
 
 /// Is someone logged in to this folder? Checks without reading the secret.
@@ -165,7 +246,7 @@ pub fn new_dir(name: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(test)]
-mod tests {
+mod token_tests {
     use super::*;
     use serde_json::json;
 

@@ -793,6 +793,7 @@ fn minimize(app: AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.hide();
     }
+    place_windows(&app);
     if let Some(b) = app.get_webview_window("badge") {
         let _ = b.show();
     }
@@ -853,21 +854,74 @@ fn float_everywhere(w: &tauri::WebviewWindow) {
     }
 }
 
-fn place_windows(app: &AppHandle) {
-    let Some(main) = app.get_webview_window("main") else { return };
-    let Ok(Some(monitor)) = main.primary_monitor() else { return };
+/// The screen the island sits on, in logical points (y down from the top of the primary screen):
+/// its top-left corner and width, the menu bar height, and the camera notch's x and width.
+struct Top {
+    x: f64,
+    y: f64,
+    w: f64,
+    bar: f64,
+    notch_x: f64,
+    notch_w: f64,
+}
+
+/// macOS: the screen with a camera notch, else the one with the menu bar. Asked on every placement,
+/// so a lid closed or a screen added moves the island with it. Main thread only.
+#[cfg(target_os = "macos")]
+fn top_area(_app: &AppHandle) -> Option<Top> {
+    use objc2_app_kit::NSScreen;
+    let screens = NSScreen::screens(objc2::MainThreadMarker::new()?);
+    let primary_h = screens.firstObject()?.frame().size.height;
+    let s = screens.iter().find(|s| s.safeAreaInsets().top > 0.0).or_else(|| screens.firstObject())?;
+    let (f, v) = (s.frame(), s.visibleFrame());
+    let (left, right) = (s.auxiliaryTopLeftArea().size.width, s.auxiliaryTopRightArea().size.width);
+    let notch = left > 0.0 && right > 0.0;
+    Some(Top {
+        x: f.origin.x,
+        y: primary_h - (f.origin.y + f.size.height),
+        w: f.size.width,
+        // A notch screen's menu bar is as tall as the notch, even when the menu bar hides itself.
+        bar: if notch { s.safeAreaInsets().top } else { (f.origin.y + f.size.height) - (v.origin.y + v.size.height) },
+        notch_x: if notch { f.origin.x + left } else { f.origin.x + f.size.width / 2.0 - 95.0 },
+        notch_w: if notch { f.size.width - left - right } else { 190.0 },
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn top_area(app: &AppHandle) -> Option<Top> {
+    let monitor = app.primary_monitor().ok()??;
     let scale = monitor.scale_factor();
-    let size = monitor.size().to_logical::<f64>(scale);
-    let pos = monitor.position().to_logical::<f64>(scale);
-    let _ = main.set_position(LogicalPosition::new(pos.x + size.width - 412.0 - 16.0, pos.y + 40.0));
+    let (size, pos) = (monitor.size().to_logical::<f64>(scale), monitor.position().to_logical::<f64>(scale));
+    Some(Top { x: pos.x, y: pos.y, w: size.width, bar: 0.0, notch_x: pos.x + size.width / 2.0 - 95.0, notch_w: 190.0 })
+}
+
+/// Card in the top-right corner; the collapsed island its own pill just under the notch, as wide
+/// and as tall as it, so it covers no menu bar icon.
+fn place_windows(app: &AppHandle) {
+    place(app, true);
+}
+
+/// `card`: move the card too. The card can be dragged, so only the island is kept in place.
+fn place(app: &AppHandle, card: bool) {
+    // NSScreen is main-thread only. On it already (commands, minimize): place now, before a show.
+    #[cfg(target_os = "macos")]
+    if objc2::MainThreadMarker::new().is_none() {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || place_now(&handle, card));
+        return;
+    }
+    place_now(app, card);
+}
+
+fn place_now(app: &AppHandle, card: bool) {
+    let Some(top) = top_area(app) else { return };
+    if let Some(main) = app.get_webview_window("main").filter(|_| card) {
+        let _ = main.set_position(LogicalPosition::new(top.x + top.w - 412.0 - 16.0, top.y + top.bar + 2.0));
+    }
     if let Some(badge) = app.get_webview_window("badge") {
-        // macOS: sit just right of the camera notch, inside the menu bar. Elsewhere: top centre.
-        let (x, y) = if cfg!(target_os = "macos") {
-            (pos.x + size.width / 2.0 + 104.0, pos.y + 2.0)
-        } else {
-            (pos.x + size.width / 2.0 - 32.0, pos.y + 6.0)
-        };
-        let _ = badge.set_position(LogicalPosition::new(x, y));
+        let height = if top.bar > 30.0 { top.bar } else { 30.0 };
+        let _ = badge.set_size(LogicalSize::new(top.notch_w, height));
+        let _ = badge.set_position(LogicalPosition::new(top.notch_x, top.y + top.bar + 6.0));
     }
 }
 
@@ -885,7 +939,11 @@ pub fn run() {
     let accounts = accounts::discover();
     let sessions = recent_chats(&accounts).into_iter().map(|s| (s.id.clone(), s)).collect();
     let shared: Shared = Arc::new(Mutex::new(Inner { sessions, accounts, ..Default::default() }));
-    let builder = tauri::Builder::default().plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None));
+    // A second copy can't serve the hooks' port and would show a widget that never updates: it
+    // opens the running one's widget and quits.
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| expand(app.clone())))
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None));
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(tauri_nspanel::init());
     builder
@@ -1052,6 +1110,13 @@ pub fn run() {
                 }
                 std::thread::sleep(USAGE_EVERY);
             }
+            });
+            // Screens come and go (lid closed, display plugged in, a fullscreen Space): keep the
+            // island under the notch. Placing at the same spot again is free.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(1));
+                place(&handle, false);
             });
             let handle = app.handle().clone();
             std::thread::spawn(move || serve(handle, shared));
