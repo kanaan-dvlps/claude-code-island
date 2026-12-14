@@ -1,6 +1,6 @@
 # Claude Island
 
-A small always-on-top widget for [Claude Code](https://code.claude.com). See every active chat, answer permission prompts and questions without switching windows, and keep an eye on your 5-hour and weekly limits. Minimize it and it shrinks into a badge next to the camera notch.
+A small always-on-top widget for [Claude Code](https://code.claude.com). See every active chat, answer permission prompts and questions without switching windows, and keep an eye on your 5-hour and weekly limits. Minimize it and it shrinks into a small island under the camera notch.
 
 Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 
@@ -16,7 +16,7 @@ Built with [Tauri 2](https://tauri.app) + React. macOS, Windows and Linux.
 
 **Accounts.** The header names the current Claude account; its menu lists every account with its email and how many things wait on you in each. Accounts are Claude Code logins: `~/.claude`, plus a `~/.claude-<name>` folder per extra login (**Add account** makes the folder and gives the `CLAUDE_CONFIG_DIR=… claude` command to log in there). Cloud sessions are read with each login. claude.ai web chats need a one-time sign-in in the account's own claude.ai window, kept in its own cookie store; email sign-in works, Google refuses embedded windows.
 
-Minimize (the `–` button) hides the widget and leaves a badge with the number of things waiting on you. Click the badge to open it again. Tray icon: Show widget / Connect or Disconnect (always shows what a click will do) / Quit.
+Minimize (the `–` button) hides the widget and leaves a black pill under the notch (as wide and tall as the notch) that says what needs you or how many chats are working. Click it to open the widget again. It follows the notch screen when screens change. Tray icon: Show widget / Connect or Disconnect (always shows what a click will do) / Quit.
 
 ## How it works
 
