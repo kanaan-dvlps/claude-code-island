@@ -249,10 +249,12 @@ function AccountMenu({ current, accounts, waitingFor, pick, open, setOpen }: {
 
 export function Badge() {
   const pending = useIsland((s) => s.pending.length);
+  const working = useIsland((s) => s.sessions.filter((x) => x.status === "working").length);
   const expand = useIsland((s) => s.expand);
   return (
     <button className="badge" aria-label="Open Claude Island" onClick={expand}>
-      <span className="badge-dot" />{pending > 0 ? pending : ""}
+      <span className="badge-dot" />
+      {pending > 0 ? `${pending} needs you` : working > 0 ? `${working} working` : "idle"}
     </button>
   );
 }

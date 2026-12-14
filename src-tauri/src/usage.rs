@@ -13,7 +13,7 @@ const URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// GET an api.anthropic.com URL with the account's Claude Code login. Secret headers go to curl
 /// on stdin, never on its command line.
 pub fn api_get(dir: &Path, url: &str, secret_headers: &[(&str, &str)], headers: &[&str]) -> Result<Value, String> {
-    let token = crate::accounts::token(dir).ok_or("no Claude Code login found (run `claude` and log in)")?;
+    let token = crate::accounts::token(dir)?;
     let mut args = vec!["-s", "--max-time", "15", "-H", "@-", "-A", "claude-code-island"];
     for h in headers {
         args.extend(["-H", h]);
