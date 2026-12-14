@@ -53,6 +53,9 @@ Claude Code (any chat, any account)          Claude app (macOS)
   - `src-tauri/src/usage.rs`: `api_get` (curl, secrets on stdin), `fetch` (usage), `cloud_sessions`.
   - `src-tauri/src/web.rs`: per-account claude.ai window and the injected read script.
   - `src/store.ts`, `src/App.tsx`, `src/App.css`, `src/main.tsx` (`#badge` hash renders the badge window).
+  - Collapsed island: its own black pill 6 pt under the notch, notch width x notch height, read from `NSScreen` (`auxiliaryTopLeftArea`/`RightArea`, `safeAreaInsets.top`) on the notch screen, else top centre of the menu bar screen. Re-placed every second (badge only; the card can be dragged).
+  - Expired login: the usage endpoint answers an expired OAuth token with 429 "Rate limited" (a garbage token gets 401). `accounts::token` checks `expiresAt` first and lets Claude Code refresh it (`claude -p /usage --no-session-persistence`, local command, no model call), at most every 10 min per account.
+  - One running copy only (`tauri-plugin-single-instance`): a second copy can't bind 47821 and would show a widget that never updates.
 - Deps: tauri 2 (`macos-private-api`, `tray-icon`), tiny_http 0.12, serde_json, dirs 6, tauri-nspanel 2.1 + objc2-app-kit (macOS). Front: React 19, Zustand 5, Vite 8, TS 6.
 
 ## 4. Data sources and exact contracts
